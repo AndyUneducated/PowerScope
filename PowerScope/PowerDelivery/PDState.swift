@@ -244,6 +244,7 @@ struct PDState {
             var sources: [PortSource] = []
             var children: io_iterator_t = 0
             if IORegistryEntryGetChildIterator(powerIn, kIOServicePlane, &children) == KERN_SUCCESS {
+                defer { IOObjectRelease(children) }
                 while case let child = IOIteratorNext(children), child != 0 {
                     defer { IOObjectRelease(child) }
                     guard IOObjectConformsTo(child, "IOPortFeaturePowerSource") != 0 else { continue }
