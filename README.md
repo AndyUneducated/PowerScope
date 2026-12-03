@@ -12,7 +12,7 @@
 ![USB PD](https://img.shields.io/badge/USB%20PD-3.1%20%C2%B7%20EPR-34C759)
 ![macOS](https://img.shields.io/badge/macOS-15%2B-000000?logo=apple&logoColor=white)
 ![Xcode](https://img.shields.io/badge/Xcode-27-1575F9?logo=xcode&logoColor=white)
-![Version](https://img.shields.io/badge/version-1.3.0-0A84FF)
+![Version](https://img.shields.io/badge/version-1.3.1-0A84FF)
 [![Tests](https://github.com/AndyUneducated/PowerScope/actions/workflows/ci.yml/badge.svg)](https://github.com/AndyUneducated/PowerScope/actions/workflows/ci.yml)
 
 <img src="docs/screenshots/overview.png" width="760" alt="Overview">
@@ -270,7 +270,7 @@ open /Applications/PowerScope.app
 - 🧭 `open PowerScope.app --args -page charging` opens a given page (`overview`, `charging`, `history`, `battery`, `raw`)
 
 ## 🚀 Releasing
-- 🏷️ Versions follow [Semantic Versioning](https://semver.org); the current version is **1.3.0**
+- 🏷️ Versions follow [Semantic Versioning](https://semver.org); the current version is **1.3.1**
 - 📝 Bump `MARKETING_VERSION` in the project and add notes in `docs/releases/vX.Y.Z.md`
 - 🔖 Push a tag `vX.Y.Z`: the [Release workflow](.github/workflows/release.yml) checks the tag matches the app version, runs the tests, builds the app and publishes `PowerScope-vX.Y.Z.zip` with its SHA-256
 
