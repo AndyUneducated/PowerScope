@@ -309,6 +309,7 @@ PowerScopeTests/                 Swift Testing suites
 docs/releases/                   Release notes, one file per version
 docs/screenshots/                Screenshots used in this README
 .github/workflows/               Tests on every push, releases on tags
+.github/scripts/                 xcodebuild wrapper that shows crash details when a run fails
 ```
 
 ---

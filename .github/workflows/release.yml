@@ -38,15 +38,15 @@ jobs:
 
       - name: Run tests
         run: |
-          set -o pipefail
-          xcodebuild test -project PowerScope.xcodeproj -scheme PowerScope -destination 'platform=macOS' \
-            -derivedDataPath build/DerivedData | grep -E "Test run|✘|error:|TEST (SUCCEEDED|FAILED)"
+          .github/scripts/xcodebuild-filtered.sh "Test run|✘|error:|TEST (SUCCEEDED|FAILED)" test \
+            -project PowerScope.xcodeproj -scheme PowerScope -destination 'platform=macOS' \
+            -derivedDataPath build/DerivedData
 
       - name: Build release app
         run: |
-          set -o pipefail
-          xcodebuild -project PowerScope.xcodeproj -scheme PowerScope -configuration Release \
-            -derivedDataPath build/DerivedData build | grep -E "error:|BUILD"
+          .github/scripts/xcodebuild-filtered.sh "error:|BUILD" \
+            -project PowerScope.xcodeproj -scheme PowerScope -configuration Release \
+            -derivedDataPath build/DerivedData build
           ditto -c -k --keepParent build/DerivedData/Build/Products/Release/PowerScope.app "PowerScope-$TAG.zip"
           shasum -a 256 "PowerScope-$TAG.zip" > "PowerScope-$TAG.zip.sha256"
 

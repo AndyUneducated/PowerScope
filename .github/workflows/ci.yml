@@ -23,10 +23,8 @@ jobs:
 
       - name: Run tests
         run: |
-          set -o pipefail
-          xcodebuild test \
+          .github/scripts/xcodebuild-filtered.sh "Test run|✔|✘|error:|TEST (SUCCEEDED|FAILED)" test \
             -project PowerScope.xcodeproj \
             -scheme PowerScope \
             -destination 'platform=macOS' \
-            -derivedDataPath build/DerivedData \
-            | grep -E "Test run|✔|✘|error:|TEST (SUCCEEDED|FAILED)"
+            -derivedDataPath build/DerivedData
