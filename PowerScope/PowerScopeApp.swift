@@ -4,6 +4,50 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Keep sampling from the menu bar after the main window is closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.applyDockPolicy()
+        // Started by the system at login: stay in the menu bar instead of opening the window.
+        if Self.launchedAtLogin, !Self.pageRequested {
+            DispatchQueue.main.async {
+                for window in NSApp.windows where window.identifier?.rawValue.hasPrefix("main") == true {
+                    window.close()
+                }
+            }
+        }
+    }
+
+    /// Shows or hides the Dock icon to match the setting. Windows that are open stay open.
+    static func applyDockPolicy() {
+        let hidden = UserDefaults.standard.bool(forKey: SettingsKey.hideDockIcon)
+        let policy: NSApplication.ActivationPolicy = hidden ? .accessory : .regular
+        guard NSApp.activationPolicy() != policy else { return }
+        let front = NSApp.keyWindow
+        let hadWindows = NSApp.windows.contains { $0.isVisible && $0.canBecomeKey }
+        NSApp.setActivationPolicy(policy)
+        // Changing the policy takes the app out of the foreground; once the change has
+        // settled, bring its windows back with the same one in front.
+        guard hadWindows else { return }
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            front?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// Whether this launch came from the login item rather than from the user.
+    static var launchedAtLogin: Bool {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        return event?.eventID == kAEOpenApplication
+            && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
+    /// `-page charging` on the command line asks for the main window explicitly.
+    static var pageRequested: Bool { UserDefaults.standard.string(forKey: "page") != nil }
+
+    /// With the Dock icon hidden the app lives in the menu bar, so it starts without the window.
+    static var opensMainWindowAtLaunch: Bool {
+        pageRequested || !UserDefaults.standard.bool(forKey: SettingsKey.hideDockIcon)
+    }
 }
 
 @main
@@ -17,6 +61,8 @@ struct PowerScopeApp: App {
                 .environment(monitor)
         }
         .defaultSize(width: 1040, height: 760)
+        .defaultLaunchBehavior(AppDelegate.opensMainWindowAtLaunch ? .automatic : .suppressed)
+        .restorationBehavior(.disabled)
         .commands {
             CommandGroup(after: .saveItem) {
                 Button("Export History as CSV…") { monitor.exportHistory() }
@@ -32,6 +78,11 @@ struct PowerScopeApp: App {
             MenuBarLabel(snapshot: monitor.snapshot)
         }
         .menuBarExtraStyle(.window)
+
+        Settings {
+            SettingsView()
+                .environment(monitor)
+        }
     }
 }
 
