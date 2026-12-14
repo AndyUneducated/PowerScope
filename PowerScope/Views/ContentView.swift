@@ -62,6 +62,7 @@ struct ContentView: View {
 
 struct OverviewPage: View {
     @Environment(BatteryMonitor.self) private var monitor
+    @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
     @State private var metric: HistoryMetric = .power
 
     private var metricPicker: some View {
@@ -100,7 +101,7 @@ struct OverviewPage: View {
 
     private func temperatureCaption(_ s: BatterySnapshot) -> String {
         guard let life = s.lifetime, let lo = life.minTemperature, let hi = life.maxTemperature else { return "Battery" }
-        return "Lifetime \(lo)–\(hi) °C"
+        return "Lifetime \(Format.number(temperatureUnit.convert(Double(lo)), digits: 0))–\(Format.temperature(Double(hi), digits: 0, unit: temperatureUnit))"
     }
 
     private func worst(_ a: ReadingLevel, _ b: ReadingLevel) -> ReadingLevel {
@@ -146,7 +147,7 @@ struct OverviewPage: View {
                             progress: (s.healthPercent ?? 0) / 100,
                             tone: worst(ReadingLevel.health(s.healthPercent), .cycles(s.cycleCount, design: s.designCycleCount)).tone)
                 SummaryCard(title: "Temperature", symbol: "thermometer.medium",
-                            value: Format.number(s.temperature, digits: 1), unit: "°C",
+                            value: Format.number(s.temperature.map(temperatureUnit.convert), digits: 1), unit: temperatureUnit.symbol,
                             caption: temperatureCaption(s),
                             // 0–50 °C scale; amber from 40 °C, red from 45 °C.
                             progress: (s.temperature ?? 0) / 50,
@@ -170,6 +171,7 @@ struct OverviewPage: View {
 
 struct HistoryPage: View {
     @Environment(BatteryMonitor.self) private var monitor
+    @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
     @State private var range: HistoryRange = .hour
 
     private var rangePicker: some View {
@@ -228,6 +230,7 @@ struct HistoryPage: View {
 
 struct BatteryPage: View {
     @Environment(BatteryMonitor.self) private var monitor
+    @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
 
     var body: some View {
         let s = monitor.snapshot
@@ -268,11 +271,11 @@ struct BatteryPage: View {
             HStack(alignment: .top, spacing: 16) {
                 Card(title: "Temperature", symbol: "thermometer.medium") {
                     VStack(spacing: 0) {
-                        InfoRow(label: "Current", value: Format.number(s.temperature, digits: 2, unit: "°C"))
-                        InfoRow(label: "Virtual", value: Format.number(s.virtualTemperature, digits: 2, unit: "°C"))
-                        InfoRow(label: "Lifetime max", value: Format.int(s.lifetime?.maxTemperature, unit: "°C"))
-                        InfoRow(label: "Lifetime min", value: Format.int(s.lifetime?.minTemperature, unit: "°C"))
-                        InfoRow(label: "Lifetime average", value: Format.number(s.lifetime?.averageTemperature, digits: 1, unit: "°C"))
+                        InfoRow(label: "Current", value: Format.temperature(s.temperature, digits: 2, unit: temperatureUnit))
+                        InfoRow(label: "Virtual", value: Format.temperature(s.virtualTemperature, digits: 2, unit: temperatureUnit))
+                        InfoRow(label: "Lifetime max", value: Format.temperature(s.lifetime?.maxTemperature.map(Double.init), digits: 0, unit: temperatureUnit))
+                        InfoRow(label: "Lifetime min", value: Format.temperature(s.lifetime?.minTemperature.map(Double.init), digits: 0, unit: temperatureUnit))
+                        InfoRow(label: "Lifetime average", value: Format.temperature(s.lifetime?.averageTemperature, unit: temperatureUnit))
                     }
                 }
                 Card(title: "Cells", symbol: "square.stack.3d.up") {

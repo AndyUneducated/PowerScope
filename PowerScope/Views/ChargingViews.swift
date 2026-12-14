@@ -50,6 +50,7 @@ struct HeroValue: View {
 
 struct NowCard: View {
     @Environment(BatteryMonitor.self) private var monitor
+    @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
 
     var body: some View {
         let s = monitor.snapshot
@@ -125,7 +126,7 @@ struct NowCard: View {
             items.append("System load \(Format.number(s.systemLoadW, digits: 1, unit: "W"))")
         }
         if let loss = s.adapterLossW, loss > 0.05 { items.append("Conversion loss \(Format.number(loss, digits: 1, unit: "W"))") }
-        if let t = s.temperature { items.append("Temperature \(Format.number(t, digits: 1, unit: "°C"))") }
+        if let t = s.temperature { items.append("Temperature \(Format.temperature(t, unit: temperatureUnit))") }
         return HStack(spacing: 18) {
             ForEach(items, id: \.self) { Text($0) }
             Spacer(minLength: 0)

@@ -55,7 +55,7 @@ enum HistoryMetric: String, CaseIterable, Identifiable {
         case .current: "A"
         case .voltage, .inputVoltage: "V"
         case .percent: "%"
-        case .temperature: "°C"
+        case .temperature: TemperatureUnit.current.symbol
         }
     }
 
@@ -85,7 +85,7 @@ enum HistoryMetric: String, CaseIterable, Identifiable {
         case .percent:
             [MetricSeries(name: "Charge", color: Palette.battery, value: { $0.percent })]
         case .temperature:
-            [MetricSeries(name: "Battery temperature", color: Palette.other, value: { $0.temperature })]
+            [MetricSeries(name: "Battery temperature", color: Palette.other, value: { $0.temperature.map(TemperatureUnit.current.convert) })]
         }
     }
 }
@@ -162,6 +162,8 @@ enum ChartData {
 
 struct HistoryChart: View {
     @Environment(BatteryMonitor.self) private var monitor
+    /// Read only so the chart redraws when the unit changes; `HistoryMetric` applies it.
+    @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
     let metric: HistoryMetric
     let range: HistoryRange
     var compact = false

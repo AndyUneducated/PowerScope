@@ -5,6 +5,7 @@ struct MenuBarPanel: View {
     @Environment(BatteryMonitor.self) private var monitor
     @Environment(\.openWindow) private var openWindow
     @State private var isVisible = false
+    @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
     /// What the panel shows while closed, so it reads nothing live from the monitor.
     @State private var frozen = BatterySnapshot()
     @State private var frozenProblems = 0
@@ -38,7 +39,7 @@ struct MenuBarPanel: View {
                 }
                 GridRow {
                     stat("System load", Format.number(s.systemLoadW, digits: 1, unit: "W"))
-                    stat("Temperature", Format.number(s.temperature, digits: 1, unit: "°C"))
+                    stat("Temperature", Format.temperature(s.temperature, unit: temperatureUnit))
                 }
                 GridRow {
                     stat("Health", Format.percent(s.healthPercent))
