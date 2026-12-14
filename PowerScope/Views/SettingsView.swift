@@ -27,7 +27,8 @@ struct SettingsView: View {
             }
 
             Section("General") {
-                Toggle("Launch at login", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
+                // A closure rather than the method itself: passing the method crashes the Swift 6.2 compiler.
+                Toggle("Launch at login", isOn: Binding(get: { launchAtLogin }, set: { setLaunchAtLogin($0) }))
                 if let loginMessage {
                     Text(loginMessage).font(.caption).foregroundStyle(.red)
                 }
