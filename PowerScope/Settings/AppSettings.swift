@@ -6,7 +6,6 @@ nonisolated enum SettingsKey {
     static let power = "menuBar.power"
     static let powerDecimals = "menuBar.powerDecimals"
     static let showTime = "menuBar.showTime"
-    static let hideDockIcon = "general.hideDockIcon"
     static let temperatureUnit = "general.temperatureUnit"
 }
 

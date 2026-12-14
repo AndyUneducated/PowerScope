@@ -8,9 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Opens the main window; set by the menu bar label, which exists for the whole run.
     static var openMainWindow: (() -> Void)?
 
-    /// Opening the app again (Finder, Spotlight, Dock) while no window is showing brings the
-    /// main window back. With the Dock icon hidden this is the way in if the menu bar item
-    /// is out of reach.
+    /// Opening the app again (Finder, Spotlight) while no window is showing brings the main
+    /// window back, the way in when the menu bar item is out of reach.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         guard !hasVisibleWindows, let open = Self.openMainWindow else { return true }
         open()
@@ -19,34 +18,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Self.applyDockPolicy()
-        // Started by the system at login: stay in the menu bar instead of opening the window.
+        // 1.4 had a "Hide Dock icon" switch; the Dock icon now follows the window by itself.
+        UserDefaults.standard.removeObject(forKey: "general.hideDockIcon")
+
+        // The app starts without a Dock icon (LSUIElement) and shows one while a window is open.
+        let center = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification,
+                     NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification,
+                     NSWindow.didDeminiaturizeNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                // After the change has settled: a closing window is still visible here.
+                DispatchQueue.main.async { MainActor.assumeIsolated { Self.updateDockIcon() } }
+            }
+        }
+        // Started by the system at login: stay in the menu bar instead of opening the window,
+        // without the Dock icon appearing or the app taking focus in between.
         if Self.launchedAtLogin, !Self.pageRequested {
+            Self.closingForLogin = true
             DispatchQueue.main.async {
-                for window in NSApp.windows where window.identifier?.rawValue.hasPrefix("main") == true {
+                for window in NSApp.windows where Self.isAppWindow(window) {
                     window.close()
                 }
+                Self.closingForLogin = false
+                Self.updateDockIcon()
             }
+        } else {
+            Self.updateDockIcon()
         }
     }
 
-    /// Shows or hides the Dock icon to match the setting. Windows that are open stay open.
-    static func applyDockPolicy() {
-        let hidden = UserDefaults.standard.bool(forKey: SettingsKey.hideDockIcon)
-        let policy: NSApplication.ActivationPolicy = hidden ? .accessory : .regular
+    /// Set while a login launch closes the window it opened.
+    private static var closingForLogin = false
+
+    private static var hasOpenWindow: Bool {
+        NSApp.windows.contains { isAppWindow($0) && ($0.isVisible || $0.isMiniaturized) }
+    }
+
+    /// A window of the app's own, as opposed to the menu bar item, its panel, or a save panel.
+    /// Not `canBecomeMain`: a minimized window answers false to that.
+    static func isAppWindow(_ window: NSWindow) -> Bool {
+        window.styleMask.contains(.titled) && !(window is NSPanel)
+    }
+
+    /// Shows the Dock icon while a window is open (minimized counts) and hides it otherwise.
+    static func updateDockIcon() {
+        guard !closingForLogin else { return }
+        let hasWindow = hasOpenWindow
+        let policy: NSApplication.ActivationPolicy = hasWindow ? .regular : .accessory
         guard NSApp.activationPolicy() != policy else { return }
         let front = NSApp.keyWindow
-        let hadWindows = NSApp.windows.contains { $0.isVisible && $0.canBecomeKey }
         NSApp.setActivationPolicy(policy)
-        // Changing the policy takes the app out of the foreground; once the change has
-        // settled, bring its windows back with the same one in front.
-        guard hadWindows else { return }
+        // Gaining the Dock icon takes the app out of the foreground; once the change has
+        // settled, bring the window back in front.
+        guard hasWindow else { return }
         DispatchQueue.main.async {
-            // `activate()` only asks, and the system declines once the app has just lost its
-            // Dock icon: measured, the Settings window was left without focus. The older
-            // call is the one that keeps it in front.
+            // The window may have closed in the meantime; never bring a closed one back.
+            guard !closingForLogin, hasOpenWindow else { return }
+            // `activate()` only asks, and the system can decline right after a policy change:
+            // measured, the window was left without focus. The older call keeps it in front.
             NSApp.activate(ignoringOtherApps: true)
-            front?.makeKeyAndOrderFront(nil)
+            if let front, front.isVisible { front.makeKeyAndOrderFront(nil) }
         }
     }
 
@@ -59,27 +90,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// `-page charging` on the command line asks for the main window explicitly.
     static var pageRequested: Bool { UserDefaults.standard.string(forKey: "page") != nil }
-
-    /// With the Dock icon hidden the app lives in the menu bar, so it starts without the window.
-    static var opensMainWindowAtLaunch: Bool {
-        pageRequested || !UserDefaults.standard.bool(forKey: SettingsKey.hideDockIcon)
-    }
 }
 
 @main
 struct PowerScopeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var monitor = BatteryMonitor()
+    @State private var navigation = AppNavigation()
 
     var body: some Scene {
         Window("PowerScope", id: "main") {
             ContentView()
                 .environment(monitor)
+                .environment(navigation)
         }
         .defaultSize(width: 1040, height: 760)
-        .defaultLaunchBehavior(AppDelegate.opensMainWindowAtLaunch ? .automatic : .suppressed)
         .restorationBehavior(.disabled)
         .commands {
+            // Settings is a page of the main window rather than a window of its own.
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    navigation.page = .settings
+                    AppDelegate.openMainWindow?()
+                    NSApp.activate()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
             CommandGroup(after: .saveItem) {
                 Button("Export History as CSV…") { monitor.exportHistory() }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
@@ -94,10 +130,5 @@ struct PowerScopeApp: App {
             MenuBarLabel(snapshot: monitor.snapshot)
         }
         .menuBarExtraStyle(.window)
-
-        Settings {
-            SettingsView()
-                .environment(monitor)
-        }
     }
 }

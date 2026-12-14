@@ -7,7 +7,6 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.power) private var power = MenuBarPower.battery
     @AppStorage(SettingsKey.powerDecimals) private var decimals = false
     @AppStorage(SettingsKey.showTime) private var showTime = false
-    @AppStorage(SettingsKey.hideDockIcon) private var hideDockIcon = false
     @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
 
     @State private var launchAtLogin = LoginItem.isEnabled
@@ -33,7 +32,6 @@ struct SettingsView: View {
                 if let loginMessage {
                     Text(loginMessage).font(.caption).foregroundStyle(.red)
                 }
-                Toggle("Hide Dock icon", isOn: $hideDockIcon)
                 Picker("Temperature unit", selection: $temperatureUnit) {
                     ForEach(TemperatureUnit.allCases) { Text($0.symbol).tag($0) }
                 }
@@ -46,14 +44,13 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 420)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
         .onAppear { launchAtLogin = LoginItem.isEnabled }
         // The login item can also be changed in System Settings while this window is open.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             launchAtLogin = LoginItem.isEnabled
         }
-        .onChange(of: hideDockIcon) { AppDelegate.applyDockPolicy() }
         .confirmationDialog("Clear all recorded history?", isPresented: $confirmingClear) {
             Button("Clear History", role: .destructive) {
                 do {

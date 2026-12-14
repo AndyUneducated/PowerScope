@@ -1,8 +1,11 @@
 import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
-    case overview, charging, history, battery, raw
+    case overview, charging, history, battery, raw, settings
     var id: Self { self }
+
+    /// The pages listed at the top of the sidebar; Settings sits apart at the bottom.
+    static let dataPages: [Page] = [.overview, .charging, .history, .battery, .raw]
 
     var title: String {
         switch self {
@@ -11,6 +14,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .history: "History"
         case .battery: "Battery Health"
         case .raw: "Raw Data"
+        case .settings: "Settings"
         }
     }
 
@@ -21,32 +25,48 @@ enum Page: String, CaseIterable, Identifiable {
         case .history: "chart.xyaxis.line"
         case .battery: "heart.text.square"
         case .raw: "list.bullet.rectangle"
+        case .settings: "gearshape"
         }
     }
 }
 
-struct ContentView: View {
+/// Which page the main window shows. Shared so the Settings command (⌘,) can switch to the
+/// Settings page from outside the window.
+@Observable
+final class AppNavigation {
     /// `-page charging` on the command line opens a specific page.
-    @State private var page: Page? = Page(rawValue: UserDefaults.standard.string(forKey: "page") ?? "") ?? .overview
+    var page: Page? = Page(rawValue: UserDefaults.standard.string(forKey: "page") ?? "") ?? .overview
+}
+
+struct ContentView: View {
+    @Environment(AppNavigation.self) private var navigation
     /// SwiftUI keeps this view alive after the window closes; pages are only built
     /// (and only observe live data) while the window is actually visible.
     @State private var isVisible = true
 
     var body: some View {
+        @Bindable var navigation = navigation
+        let page = navigation.page
         NavigationSplitView {
-            List(Page.allCases, selection: $page) { page in
+            List(Page.dataPages, selection: $navigation.page) { page in
                 Label(page.title, systemImage: page.symbol).tag(page)
+            }
+            .safeAreaInset(edge: .bottom) {
+                SidebarSettingsRow(isSelected: page == .settings) { navigation.page = .settings }
             }
             .navigationSplitViewColumnWidth(min: 150, ideal: 170, max: 220)
         } detail: {
             Group {
-                if isVisible {
+                // Settings reads no live data, and its state (a login item hint, an open
+                // dialog) must survive the window being covered by System Settings.
+                if isVisible || page == .settings {
                     switch page ?? .overview {
                     case .overview: OverviewPage()
                     case .charging: ChargingPage()
                     case .history: HistoryPage()
                     case .battery: BatteryPage()
                     case .raw: RawDataPage()
+                    case .settings: SettingsView()
                     }
                 } else {
                     Color.clear
@@ -55,6 +75,30 @@ struct ContentView: View {
             .navigationTitle((page ?? .overview).title)
         }
         .background(WindowVisibilityReader(isVisible: $isVisible))
+    }
+}
+
+/// Settings at the bottom of the sidebar, apart from the data pages.
+private struct SidebarSettingsRow: View {
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label {
+                Text(Page.settings.title)
+            } icon: {
+                Image(systemName: Page.settings.symbol).foregroundStyle(.tint)   // like the list's icons
+            }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+                .background(RoundedRectangle(cornerRadius: 6).fill(isSelected ? Color.primary.opacity(0.1) : .clear))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 10)
     }
 }
 

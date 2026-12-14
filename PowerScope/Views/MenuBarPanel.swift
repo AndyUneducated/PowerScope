@@ -4,7 +4,6 @@ import SwiftUI
 struct MenuBarPanel: View {
     @Environment(BatteryMonitor.self) private var monitor
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
     @State private var isVisible = false
     @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
     /// What the panel shows while closed, so it reads nothing live from the monitor.
@@ -70,10 +69,6 @@ struct MenuBarPanel: View {
             HStack {
                 Button("Open PowerScope") {
                     openWindow(id: "main")
-                    NSApp.activate()
-                }
-                Button("Settings…") {
-                    openSettings()
                     NSApp.activate()
                 }
                 Spacer()
