@@ -37,13 +37,19 @@ struct PowerScopeApp: App {
 
 struct MenuBarLabel: View {
     let snapshot: BatterySnapshot
+    @AppStorage(SettingsKey.showPercent) private var showPercent = false
+    @AppStorage(SettingsKey.power) private var power = MenuBarPower.battery
+    @AppStorage(SettingsKey.powerDecimals) private var decimals = false
+    @AppStorage(SettingsKey.showTime) private var showTime = false
 
     var body: some View {
-        let watts = snapshot.batteryPowerW ?? 0
-        let power = abs(watts) >= 0.5 ? " " + Format.signed(watts, digits: 0, unit: "W") : ""
+        let text = MenuBarText.text(MenuBarReading(snapshot),
+                                    MenuBarOptions(showPercent: showPercent, power: power, decimals: decimals, showTime: showTime))
         HStack(spacing: 4) {
             Image(systemName: snapshot.batterySymbol)
-            Text("\(snapshot.percent)%\(power)")
+            if !text.isEmpty {
+                Text(text).monospacedDigit()
+            }
         }
     }
 }

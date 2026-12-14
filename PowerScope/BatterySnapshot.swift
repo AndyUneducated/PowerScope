@@ -242,6 +242,16 @@ struct BatterySnapshot {
         }
     }
 
+    /// Minutes until full while charging, until empty while discharging; the figure
+    /// `remainingTimeText` describes.
+    var remainingMinutes: Int? {
+        switch mode {
+        case .veryFastCharging, .fastCharging, .charging, .slowCharging: timeToFull
+        case .onBattery, .supplementing: timeToEmpty
+        case .full, .pluggedNotCharging, .noBattery: nil
+        }
+    }
+
     var remainingTimeText: String {
         switch mode {
         case .veryFastCharging, .fastCharging, .charging, .slowCharging:

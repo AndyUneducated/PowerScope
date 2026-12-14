@@ -33,6 +33,11 @@ nonisolated enum Format {
         return String(format: "0x%llX", UInt64(bitPattern: Int64(value)))
     }
 
+    /// Takes °C and shows it in the chosen unit.
+    static func temperature(_ celsius: Double?, digits: Int = 1, unit: TemperatureUnit = .current) -> String {
+        number(celsius.map(unit.convert), digits: digits, unit: unit.symbol)
+    }
+
     static func percent(_ value: Double?) -> String {
         number(value, digits: 1, unit: "%")
     }
