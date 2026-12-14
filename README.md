@@ -55,7 +55,9 @@
 
 ### 🧭 App
 - 🪟 Main window with Overview, Charging, History, Battery Health and Raw Data pages
-- 📍 Menu bar item with percentage and live battery power, and a panel with the key numbers
+- 📍 Menu bar item with live power by default (battery power, system load or input power), optional percentage and time remaining, and a panel with the key numbers
+- ⚙️ Settings window (⌘,): what the menu bar shows, launch at login, hiding the Dock icon, °C or °F, and clearing the stored history
+- 🚪 With the Dock icon hidden, or when started at login, the app opens straight into the menu bar without the main window
 - 💤 Keeps sampling from the menu bar after the window closes, at about 1.8 % of one core
 
 ---
@@ -71,6 +73,8 @@
 | <img src="docs/screenshots/battery.png" width="420"> | <img src="docs/screenshots/history.png" width="420"> |
 | **Menu bar** | **Menu bar, light** |
 | <img src="docs/screenshots/menubar.png" width="260"> | <img src="docs/screenshots/menubar-light.png" width="260"> |
+| **Settings** | |
+| <img src="docs/screenshots/settings.png" width="260"> | |
 
 ---
 
@@ -151,7 +155,8 @@ flowchart TB
 - 🎛️ **`SMC`**: minimal read-only AppleSMC client (no root needed on Apple Silicon)
 - 🫀 **`BatteryMonitor`**: 1 Hz polling plus battery notifications, live 3-minute buffer, 5 s windows, PD event log, retention
 - 🎨 **`Theme`**: the single source of every color in the app
-- 🖥️ **`Views/`**: pages, charts and the menu bar panel; views stop observing data while their window is hidden
+- ⚙️ **`Settings/`**: setting keys and the pure logic behind them; preferences live in `UserDefaults`, and launch at login is read from the system rather than stored
+- 🖥️ **`Views/`**: pages, charts, the menu bar panel and the Settings window; views stop observing data while their window is hidden
 
 ---
 
@@ -228,7 +233,7 @@ Three rules, defined in `Theme.swift`. Nothing else gets a color.
 ---
 
 ## 🧪 Tests
-81 Swift Testing tests in `PowerScopeTests/`, run on every push by [GitHub Actions](https://github.com/AndyUneducated/PowerScope/actions/workflows/ci.yml). They replay PD data captured from a real Mac with Apple's 140 W adapter over three cables:
+94 Swift Testing tests in `PowerScopeTests/`, run on every push by [GitHub Actions](https://github.com/AndyUneducated/PowerScope/actions/workflows/ci.yml). They replay PD data captured from a real Mac with Apple's 140 W adapter over three cables:
 - 🔬 **Decoding**: 60 W, 94 W and 140 W PDOs, EPR AVS, PPS, source flags, EPR positions, RDOs
 - 🧭 **Contract resolution**: stale RDO, RDO catching up, 5 V fallback, stale power budget, PMU vs selection, AVS, PPS, RDO-only
 - 🚨 **Event detection**: counter deltas, counter resets, new ports, contract transitions, current appearing, the 60 s fold window
@@ -241,6 +246,7 @@ Three rules, defined in `Theme.swift`. Nothing else gets a color.
 - 🎨 **Color rules**: level and speed scales at every stop, interpolation and clamping, the speed hue sweep, speed tiers, battery thresholds, battery assisting, reading levels
 - ⭕ **Ring and budget bar**: inner ring scale, cap and visibility, the amber reversed ring, captions, and the Mac / Battery / Spare legend
 - 🔌 **Ports and stale data**: only live (registered) sources count as in use; controllers without an attached charger are never used for the contract, and there is no contract on battery
+- ⚙️ **Settings**: menu bar text for every option (signs, values near zero, missing readings, time, everything off), °C and °F conversion and the regional default, clearing history without touching PD events
 - 📊 History downsampling, formatting and registry parsing
 
 ```bash
@@ -288,13 +294,17 @@ PowerScope/
 ├── Theme.swift                  Color rules and scales
 ├── Format.swift                 Number and time formatting
 ├── Export/CSVExport.swift       CSV export
+├── Settings/
+│   ├── AppSettings.swift        Setting keys, menu bar power choice, temperature unit
+│   ├── MenuBarText.swift        The text beside the menu bar icon
+│   └── LoginItem.swift          Launch at login (SMAppService)
 ├── PowerDelivery/
 │   ├── PDDecoder.swift          USB PD 3.1 PDO / RDO decoding
 │   ├── PDContractResolver.swift Which contract is in use
 │   ├── PDEventDetector.swift    PD link events from counter deltas
 │   ├── PDState.swift            Port controllers, elected source, cross-checks
 │   └── SMC.swift                Read-only AppleSMC client
-└── Views/                       Pages (ChargingViews for the Charging page), charts, menu bar panel, components
+└── Views/                       Pages (ChargingViews for the Charging page), charts, menu bar panel, Settings window, components
 PowerScopeTests/                 Swift Testing suites
 docs/releases/                   Release notes, one file per version
 docs/screenshots/                Screenshots used in this README
@@ -306,4 +316,5 @@ docs/screenshots/                Screenshots used in this README
 ## ⚠️ Limitations
 - 🔌 The registry does not say whether the source is on USB-C or MagSafe 3, so the type reads "USB PD"
 - 📏 Without a measured VBUS, the true adapter output voltage needs an external USB-C meter to verify
+- 🌡️ The temperature unit applies to what the app shows; CSV exports stay in °C (`temperature_c`)
 - 🍎 Relies on undocumented IOKit keys and SMC keys that Apple may change between macOS releases
