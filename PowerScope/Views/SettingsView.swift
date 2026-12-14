@@ -47,6 +47,10 @@ struct SettingsView: View {
         .frame(width: 420)
         .fixedSize(horizontal: false, vertical: true)
         .onAppear { launchAtLogin = LoginItem.isEnabled }
+        // The login item can also be changed in System Settings while this window is open.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            launchAtLogin = LoginItem.isEnabled
+        }
         .onChange(of: hideDockIcon) { AppDelegate.applyDockPolicy() }
         .confirmationDialog("Clear all recorded history?", isPresented: $confirmingClear) {
             Button("Clear History", role: .destructive) { monitor.clearHistory() }
@@ -64,7 +68,10 @@ struct SettingsView: View {
                 ? "Allow PowerScope in System Settings → General → Login Items."
                 : nil
         } catch {
-            loginMessage = error.localizedDescription
+            // Switched off by the user in System Settings: the system refuses until they allow it there.
+            loginMessage = LoginItem.needsApproval
+                ? "Allow PowerScope in System Settings → General → Login Items."
+                : error.localizedDescription
         }
         launchAtLogin = LoginItem.isEnabled
     }

@@ -85,7 +85,9 @@ enum HistoryMetric: String, CaseIterable, Identifiable {
         case .percent:
             [MetricSeries(name: "Charge", color: Palette.battery, value: { $0.percent })]
         case .temperature:
-            [MetricSeries(name: "Battery temperature", color: Palette.other, value: { $0.temperature.map(TemperatureUnit.current.convert) })]
+            // The capture list reads the unit once per chart rather than once per point.
+            [MetricSeries(name: "Battery temperature", color: Palette.other,
+                          value: { [unit = TemperatureUnit.current] in $0.temperature.map(unit.convert) })]
         }
     }
 }
@@ -171,6 +173,7 @@ struct HistoryChart: View {
     @State private var selection: Date?
 
     var body: some View {
+        let _ = temperatureUnit   // redraw at once when the unit changes
         let end = monitor.snapshot.date
         let start = end.addingTimeInterval(-range.seconds)
         let points = ChartData.points(from: monitor.points(since: start), metric: metric, start: start, end: end,

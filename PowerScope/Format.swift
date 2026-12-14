@@ -1,15 +1,15 @@
 import Foundation
 
 nonisolated enum Format {
-    static func number(_ value: Double?, digits: Int = 1, unit: String = "") -> String {
+    static func number(_ value: Double?, digits: Int = 1, unit: String = "", locale: Locale = .current) -> String {
         guard let value else { return "—" }
-        let text = value.formatted(.number.precision(.fractionLength(digits)))
+        let text = value.formatted(.number.precision(.fractionLength(digits)).locale(locale))
         return unit.isEmpty ? text : "\(text) \(unit)"
     }
 
-    static func signed(_ value: Double?, digits: Int = 1, unit: String = "") -> String {
+    static func signed(_ value: Double?, digits: Int = 1, unit: String = "", locale: Locale = .current) -> String {
         guard let value else { return "—" }
-        let text = value.formatted(.number.precision(.fractionLength(digits)).sign(strategy: .always(includingZero: false)))
+        let text = value.formatted(.number.precision(.fractionLength(digits)).sign(strategy: .always(includingZero: false)).locale(locale))
         return unit.isEmpty ? text : "\(text) \(unit)"
     }
 
@@ -34,8 +34,9 @@ nonisolated enum Format {
     }
 
     /// Takes °C and shows it in the chosen unit.
-    static func temperature(_ celsius: Double?, digits: Int = 1, unit: TemperatureUnit = .current) -> String {
-        number(celsius.map(unit.convert), digits: digits, unit: unit.symbol)
+    static func temperature(_ celsius: Double?, digits: Int = 1, unit: TemperatureUnit = .current,
+                            locale: Locale = .current) -> String {
+        number(celsius.map(unit.convert), digits: digits, unit: unit.symbol, locale: locale)
     }
 
     static func percent(_ value: Double?) -> String {

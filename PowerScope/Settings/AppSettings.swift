@@ -36,9 +36,9 @@ nonisolated enum TemperatureUnit: String, CaseIterable, Identifiable {
         self == .celsius ? celsius : celsius * 9 / 5 + 32
     }
 
-    /// Fahrenheit in regions that use US measurements, Celsius everywhere else.
+    /// The unit the region uses, honouring the Temperature choice in System Settings → Language & Region.
     static func systemDefault(_ locale: Locale = .current) -> TemperatureUnit {
-        locale.measurementSystem == .us ? .fahrenheit : .celsius
+        UnitTemperature(forLocale: locale) == .fahrenheit ? .fahrenheit : .celsius
     }
 
     /// The chosen unit, or the region's when nothing has been chosen.

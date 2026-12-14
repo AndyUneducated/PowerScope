@@ -57,7 +57,7 @@
 - 🪟 Main window with Overview, Charging, History, Battery Health and Raw Data pages
 - 📍 Menu bar item with live power by default (battery power, system load or input power), optional percentage and time remaining, and a panel with the key numbers
 - ⚙️ Settings window (⌘,): what the menu bar shows, launch at login, hiding the Dock icon, °C or °F, and clearing the stored history
-- 🚪 With the Dock icon hidden, or when started at login, the app opens straight into the menu bar without the main window
+- 🚪 With the Dock icon hidden the app opens straight into the menu bar without the main window; opening it again from Finder or Spotlight brings the window back
 - 💤 Keeps sampling from the menu bar after the window closes, at about 1.8 % of one core
 
 ---
@@ -233,7 +233,7 @@ Three rules, defined in `Theme.swift`. Nothing else gets a color.
 ---
 
 ## 🧪 Tests
-94 Swift Testing tests in `PowerScopeTests/`, run on every push by [GitHub Actions](https://github.com/AndyUneducated/PowerScope/actions/workflows/ci.yml). They replay PD data captured from a real Mac with Apple's 140 W adapter over three cables:
+96 Swift Testing tests in `PowerScopeTests/`, run on every push by [GitHub Actions](https://github.com/AndyUneducated/PowerScope/actions/workflows/ci.yml). They replay PD data captured from a real Mac with Apple's 140 W adapter over three cables:
 - 🔬 **Decoding**: 60 W, 94 W and 140 W PDOs, EPR AVS, PPS, source flags, EPR positions, RDOs
 - 🧭 **Contract resolution**: stale RDO, RDO catching up, 5 V fallback, stale power budget, PMU vs selection, AVS, PPS, RDO-only
 - 🚨 **Event detection**: counter deltas, counter resets, new ports, contract transitions, current appearing, the 60 s fold window

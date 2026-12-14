@@ -32,13 +32,13 @@ nonisolated struct MenuBarOptions: Equatable {
 nonisolated enum MenuBarText {
     /// The text beside the menu bar icon: percentage, power and time, each only when enabled.
     /// Empty when everything is off, which leaves the icon alone.
-    static func text(_ reading: MenuBarReading, _ options: MenuBarOptions) -> String {
+    static func text(_ reading: MenuBarReading, _ options: MenuBarOptions, locale: Locale = .current) -> String {
         var parts: [String] = []
         if options.showPercent { parts.append("\(reading.percent)%") }
         switch options.power {
-        case .battery: parts.append(power(reading.batteryW, signed: true, decimals: options.decimals))
-        case .systemLoad: parts.append(power(reading.systemLoadW, signed: false, decimals: options.decimals))
-        case .input: parts.append(power(reading.inputW, signed: false, decimals: options.decimals))
+        case .battery: parts.append(power(reading.batteryW, signed: true, decimals: options.decimals, locale: locale))
+        case .systemLoad: parts.append(power(reading.systemLoadW, signed: false, decimals: options.decimals, locale: locale))
+        case .input: parts.append(power(reading.inputW, signed: false, decimals: options.decimals, locale: locale))
         case .none: break
         }
         if options.showTime, let minutes = reading.minutesLeft, minutes >= 0 {
@@ -48,12 +48,13 @@ nonisolated enum MenuBarText {
     }
 
     /// Rounds first so a value that displays as zero never carries a sign.
-    private static func power(_ watts: Double?, signed: Bool, decimals: Bool) -> String {
+    private static func power(_ watts: Double?, signed: Bool, decimals: Bool, locale: Locale) -> String {
         guard let watts, watts.isFinite else { return "—" }
         let digits = decimals ? 1 : 0
         let scale = decimals ? 10.0 : 1.0
         let rounded = (watts * scale).rounded() / scale
-        if rounded == 0 { return Format.number(0, digits: digits, unit: "W") }
-        return signed ? Format.signed(rounded, digits: digits, unit: "W") : Format.number(rounded, digits: digits, unit: "W")
+        if rounded == 0 { return Format.number(0, digits: digits, unit: "W", locale: locale) }
+        return signed ? Format.signed(rounded, digits: digits, unit: "W", locale: locale)
+                      : Format.number(rounded, digits: digits, unit: "W", locale: locale)
     }
 }

@@ -5,6 +5,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Keep sampling from the menu bar after the main window is closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// Opens the main window; set by the menu bar label, which exists for the whole run.
+    static var openMainWindow: (() -> Void)?
+
+    /// Opening the app again (Finder, Spotlight, Dock) while no window is showing brings the
+    /// main window back. With the Dock icon hidden this is the way in if the menu bar item
+    /// is out of reach.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard !hasVisibleWindows, let open = Self.openMainWindow else { return true }
+        open()
+        NSApp.activate()
+        return false
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.applyDockPolicy()
         // Started by the system at login: stay in the menu bar instead of opening the window.
@@ -88,6 +101,7 @@ struct PowerScopeApp: App {
 
 struct MenuBarLabel: View {
     let snapshot: BatterySnapshot
+    @Environment(\.openWindow) private var openWindow
     @AppStorage(SettingsKey.showPercent) private var showPercent = false
     @AppStorage(SettingsKey.power) private var power = MenuBarPower.battery
     @AppStorage(SettingsKey.powerDecimals) private var decimals = false
@@ -102,5 +116,6 @@ struct MenuBarLabel: View {
                 Text(text).monospacedDigit()
             }
         }
+        .onAppear { AppDelegate.openMainWindow = { openWindow(id: "main") } }
     }
 }
