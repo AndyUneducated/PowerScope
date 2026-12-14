@@ -121,4 +121,23 @@ struct StoreMigrationTests {
                                  inputVoltageMax: nil, contractVoltage: nil, contractCurrent: nil)
         #expect(PowerSample(point: point).point == point)
     }
+
+    @Test func clearingHistoryDeletesSamplesAndKeepsEvents() throws {
+        let container = try ModelContainer(for: PowerScope.PowerSample.self, PDEvent.self,
+                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = ModelContext(container)
+        for offset in [0.0, 5.0] {
+            let point = HistoryPoint(date: Date(timeIntervalSince1970: 1_795_500_000 + offset), percent: 80, voltage: 12.2,
+                                     current: -1.5, batteryPower: -18, inputPower: 0, systemLoad: 18, temperature: 30,
+                                     isCharging: false, onExternalPower: false)
+            context.insert(PowerScope.PowerSample(point: point))
+        }
+        context.insert(PDEvent(date: .now, kind: .started, port: 0, count: 1, detail: "", voltage: nil, current: nil))
+        try context.save()
+        #expect(try context.fetchCount(FetchDescriptor<PowerScope.PowerSample>()) == 2)
+
+        try BatteryMonitor.deleteAllSamples(in: context)
+        #expect(try context.fetchCount(FetchDescriptor<PowerScope.PowerSample>()) == 0)
+        #expect(try context.fetchCount(FetchDescriptor<PDEvent>()) == 1)
+    }
 }
