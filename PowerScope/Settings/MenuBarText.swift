@@ -34,12 +34,13 @@ nonisolated struct MenuBarOptions: Equatable {
     var showTime = false
 }
 
-/// One part of the menu bar text, with the widest strings it can show so the menu bar can
-/// keep a fixed width for it while the value changes.
+/// One part of the menu bar text.
 nonisolated struct MenuBarSegment: Equatable {
     var text: String
-    /// The widest values this part can take with the current options.
-    var widest: [String]
+    /// Which part this is and how it is formatted (percent, signed or unsigned watts, with or
+    /// without a decimal, time). The menu bar keeps a width history per format, so changing an
+    /// option starts that part afresh.
+    var format: String
 }
 
 nonisolated enum MenuBarText {
@@ -54,7 +55,7 @@ nonisolated enum MenuBarText {
     static func segments(_ reading: MenuBarReading, _ options: MenuBarOptions, locale: Locale = .current) -> [MenuBarSegment] {
         var parts: [MenuBarSegment] = []
         if options.showPercent, reading.hasBattery {
-            parts.append(MenuBarSegment(text: "\(reading.percent)%", widest: ["100%"]))
+            parts.append(MenuBarSegment(text: "\(reading.percent)%", format: "percent"))
         }
         switch options.power {
         case .battery where !reading.hasBattery:
@@ -67,21 +68,16 @@ nonisolated enum MenuBarText {
         }
         // Beyond 99 h the gauge is not giving a useful estimate; treat it like no estimate.
         if options.showTime, let minutes = reading.minutesLeft, (0..<6000).contains(minutes) {
-            parts.append(MenuBarSegment(text: "\(minutes / 60):" + String(format: "%02d", minutes % 60), widest: ["88:88"]))
+            parts.append(MenuBarSegment(text: "\(minutes / 60):" + String(format: "%02d", minutes % 60), format: "time"))
         }
         return parts
     }
 
-    /// Rounds first so a value that displays as zero never carries a sign. Room is kept for
-    /// three digits (a 140 W charger) and, for battery power, either sign.
+    /// Rounds first so a value that displays as zero never carries a sign.
     private static func power(_ watts: Double?, signed: Bool, decimals: Bool, locale: Locale) -> MenuBarSegment {
         let digits = decimals ? 1 : 0
-        let largest = decimals ? 888.8 : 888
-        let widest = signed
-            ? [Format.signed(largest, digits: digits, unit: "W", locale: locale),
-               Format.signed(-largest, digits: digits, unit: "W", locale: locale)]
-            : [Format.number(largest, digits: digits, unit: "W", locale: locale)]
-        guard var watts, watts.isFinite else { return MenuBarSegment(text: "—", widest: widest) }
+        let format = "power" + (signed ? "±" : "") + (decimals ? ".1" : "")
+        guard var watts, watts.isFinite else { return MenuBarSegment(text: "—", format: format) }
         // System load and input power are never negative; a glitch must not widen the item.
         if !signed { watts = max(watts, 0) }
         let scale = decimals ? 10.0 : 1.0
@@ -93,6 +89,6 @@ nonisolated enum MenuBarText {
             text = signed ? Format.signed(rounded, digits: digits, unit: "W", locale: locale)
                           : Format.number(rounded, digits: digits, unit: "W", locale: locale)
         }
-        return MenuBarSegment(text: text, widest: widest)
+        return MenuBarSegment(text: text, format: format)
     }
 }

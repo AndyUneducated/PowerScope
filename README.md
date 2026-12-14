@@ -56,7 +56,7 @@
 ### 🧭 App
 - 🪟 Main window with Overview, Charging, History, Battery Health and Raw Data pages
 - 📍 Menu bar item with live power by default (battery power, system load or input power), optional percentage and time remaining, and a panel with the key numbers
-- 📏 The menu bar item keeps one width while its numbers change: fixed-width digits, with room for three-digit watts, either sign, 100 % and two-digit hours. It only changes when you change what it shows, or when time remaining comes and goes (no estimate, or one beyond 99 h); a Mac without a battery shows its system load
+- 📏 The menu bar item stays steady without wasting space: fixed-width digits, and each part keeps room for the widest value it showed in the last five minutes. Watts that keep crossing a digit hold one width; a value that has stayed short for five minutes takes only the room it needs. Time remaining is left out while there is no estimate (or one beyond 99 h); a Mac without a battery shows its system load
 - ⚙️ Settings page at the bottom of the sidebar (⌘,): what the menu bar shows, launch at login, °C or °F, and clearing the stored history
 - 🚪 The Dock icon shows while a window is open and goes away when you close it, leaving the app in the menu bar; started at login, it opens straight into the menu bar
 - 💤 Keeps sampling from the menu bar after the window closes, at about 1.8 % of one core
@@ -234,7 +234,7 @@ Three rules, defined in `Theme.swift`. Nothing else gets a color.
 ---
 
 ## 🧪 Tests
-111 Swift Testing tests in `PowerScopeTests/`, run on every push by [GitHub Actions](https://github.com/AndyUneducated/PowerScope/actions/workflows/ci.yml). They replay PD data captured from a real Mac with Apple's 140 W adapter over three cables:
+117 Swift Testing tests in `PowerScopeTests/`, run on every push by [GitHub Actions](https://github.com/AndyUneducated/PowerScope/actions/workflows/ci.yml). They replay PD data captured from a real Mac with Apple's 140 W adapter over three cables:
 - 🔬 **Decoding**: 60 W, 94 W and 140 W PDOs, EPR AVS, PPS, source flags, EPR positions, RDOs
 - 🧭 **Contract resolution**: stale RDO, RDO catching up, 5 V fallback, stale power budget, PMU vs selection, AVS, PPS, RDO-only
 - 🚨 **Event detection**: counter deltas, counter resets, new ports, contract transitions, current appearing, the 60 s fold window
@@ -247,7 +247,7 @@ Three rules, defined in `Theme.swift`. Nothing else gets a color.
 - 🎨 **Color rules**: level and speed scales at every stop, interpolation and clamping, the speed hue sweep, speed tiers, battery thresholds, battery assisting, reading levels
 - ⭕ **Ring and budget bar**: inner ring scale, cap and visibility, the amber reversed ring, captions, and the Mac / Battery / Spare legend
 - 🔌 **Ports and stale data**: only live (registered) sources count as in use; controllers without an attached charger are never used for the contract, and there is no contract on battery
-- ⚙️ **Settings**: menu bar text for every option (signs, values near zero, missing readings, time, everything off), °C and °F conversion and the regional default, clearing history without touching PD events, a failed clear that reports the error and keeps the samples, the menu bar keeping one width across every value of every option (watts, sign, decimals, percentage, hours, battery symbol) with no room beyond the widest value, a Mac without a battery, and which windows count as open for the Dock icon
+- ⚙️ **Settings**: menu bar text for every option (signs, values near zero, missing readings, time, everything off), °C and °F conversion and the regional default, clearing history without touching PD events, a failed clear that reports the error and keeps the samples, the menu bar width history (grows at once, holds the widest value for five minutes, then shrinks to what is still recent; each part and format on its own, the battery symbol included) with no room beyond what was shown, a Mac without a battery, and which windows count as open for the Dock icon
 - 📊 History downsampling, formatting and registry parsing
 
 ```bash

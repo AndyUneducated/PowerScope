@@ -6,8 +6,9 @@ import SwiftUI
 /// The system draws a menu bar label's text with proportional digits and ignores
 /// `monospacedDigit()`, so a value that changes every second makes the item, and every item
 /// to its left, shift by a few points. The icon and text are therefore drawn into one
-/// template image, with fixed-width digits and room reserved for the widest value of each
-/// part, so the item keeps its width while the numbers change.
+/// template image with fixed-width digits. Each part keeps room for the widest value it
+/// showed in the last five minutes, so numbers that keep crossing a digit hold one width,
+/// and a part that has stayed narrow takes no more room than it needs.
 struct MenuBarLabel: View {
     let snapshot: BatterySnapshot
     @Environment(\.openWindow) private var openWindow
@@ -15,13 +16,15 @@ struct MenuBarLabel: View {
     @AppStorage(SettingsKey.power) private var power = MenuBarPower.battery
     @AppStorage(SettingsKey.powerDecimals) private var decimals = false
     @AppStorage(SettingsKey.showTime) private var showTime = false
+    @State private var widths = MenuBarWidths()
 
     var body: some View {
         let segments = MenuBarText.segments(MenuBarReading(snapshot),
                                             MenuBarOptions(showPercent: showPercent, power: power,
                                                            decimals: decimals, showTime: showTime))
         let text = segments.map(\.text).joined(separator: " ")
-        Image(nsImage: MenuBarImage.make(symbol: snapshot.batterySymbol, segments: segments))
+        Image(nsImage: MenuBarImage.make(symbol: snapshot.batterySymbol, segments: segments,
+                                            widths: widths, at: .now))
             .accessibilityLabel(text.isEmpty ? "PowerScope" : "PowerScope, \(text)")
             .onAppear { AppDelegate.openMainWindow = { openWindow(id: "main") } }
     }
@@ -31,10 +34,6 @@ enum MenuBarImage {
     /// Between the icon and the text, and between parts of the text.
     private static let spacing: CGFloat = 4
 
-    /// Every symbol `BatterySnapshot.batterySymbol` can return.
-    static let batterySymbols = ["battery.0percent", "battery.25percent", "battery.50percent",
-                                 "battery.75percent", "battery.100percent", "battery.100percent.bolt"]
-
     /// Fixed-width digits at the menu bar's own text size.
     static let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
 
@@ -43,28 +42,25 @@ enum MenuBarImage {
             .withSymbolConfiguration(.init(pointSize: font.pointSize, weight: .regular))
     }
 
-    /// Room for the widest battery symbol, so switching to the charging symbol keeps the width.
-    static let iconWidth: CGFloat = ceil(batterySymbols.compactMap { icon($0)?.size.width }.max() ?? 0)
-
     static func textWidth(_ text: String) -> CGFloat {
         text.isEmpty ? 0 : ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 
-    /// The width kept for a part: its widest possible value, or the current one if that is
-    /// somehow wider, so text is never clipped.
-    static func boxWidth(_ segment: MenuBarSegment) -> CGFloat {
-        (segment.widest + [segment.text]).map(textWidth).max() ?? 0
-    }
-
-    /// The battery symbol followed by the text parts, each right-aligned in its reserved
-    /// space, as a template image so the menu bar tints it for light, dark and highlighted states.
-    static func make(symbol: String, segments: [MenuBarSegment]) -> NSImage {
+    /// The battery symbol followed by the text parts, each right-aligned in the room `widths`
+    /// keeps for it (or exactly its own width without a history), as a template image so the
+    /// menu bar tints it for light, dark and highlighted states.
+    static func make(symbol: String, segments: [MenuBarSegment],
+                     widths: MenuBarWidths? = nil, at now: Date = .now) -> NSImage {
         let font = font
         let icon = icon(symbol)
         let iconSize = icon?.size ?? .zero
-        let iconWidth = max(iconWidth, ceil(iconSize.width))
+        let ownIconWidth = ceil(iconSize.width)
+        let iconWidth = widths?.reserve(ownIconWidth, for: "icon", at: now) ?? ownIconWidth
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
-        let boxes = segments.map(boxWidth)
+        let boxes = segments.map { segment in
+            let own = textWidth(segment.text)
+            return widths?.reserve(own, for: segment.format, at: now) ?? own
+        }
         let width = iconWidth + boxes.reduce(0) { $0 + spacing + $1 }
         let textHeight = ceil(font.ascender - font.descender)
         let height = max(ceil(iconSize.height), textHeight, 16)
@@ -84,5 +80,31 @@ enum MenuBarImage {
         }
         image.isTemplate = true
         return image
+    }
+}
+
+/// The widths each part of the menu bar item showed recently. A part's room is the widest it
+/// has been within `window`: it grows at once and shrinks only after the wider value has not
+/// come back for that long.
+@MainActor
+final class MenuBarWidths {
+    let window: TimeInterval
+    /// For each part, when each width was last shown.
+    private var seen: [String: [CGFloat: Date]] = [:]
+
+    init(window: TimeInterval = 5 * 60) {
+        self.window = window
+    }
+
+    /// Records `width` for `part` and returns the room to keep for it.
+    func reserve(_ width: CGFloat, for part: String, at now: Date) -> CGFloat {
+        var widths = seen[part, default: [:]]
+        widths[width] = now
+        widths = widths.filter { now.timeIntervalSince($0.value) < window }
+        seen[part] = widths
+        // A part that has not been shown for a while (time remaining, a format no longer in
+        // use) has nothing recent left; drop it so the history stays small.
+        seen = seen.filter { key, value in key == part || value.values.contains { now.timeIntervalSince($0) < window } }
+        return widths.keys.max() ?? width
     }
 }
