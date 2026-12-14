@@ -67,6 +67,38 @@ struct MenuBarTextTests {
         #expect(text(r, MenuBarOptions(power: .none)) == "")
     }
 
+    @Test func macWithoutBatteryShowsSystemLoadInstead() {
+        var desktop = MenuBarReading(percent: 0, batteryW: nil, systemLoadW: 18.4, inputW: 18.4, minutesLeft: nil,
+                                     hasBattery: false)
+        // No battery power to show, and a 0% charge would be meaningless.
+        #expect(text(desktop, MenuBarOptions()) == "18 W")
+        #expect(text(desktop, MenuBarOptions(showPercent: true, showTime: true)) == "18 W")
+        #expect(text(desktop, MenuBarOptions(power: .input, decimals: true)) == "18.4 W")
+        desktop.systemLoadW = nil
+        #expect(text(desktop, MenuBarOptions()) == "")
+    }
+
+    @MainActor @Test func readingCarriesWhetherThereIsABattery() {
+        var s = BatterySnapshot()
+        #expect(MenuBarReading(s).hasBattery == false)
+        s.hasBattery = true
+        #expect(MenuBarReading(s).hasBattery)
+    }
+
+    @MainActor @Test func remainingMinutesWhileCharging() {
+        var s = BatterySnapshot()
+        s.hasBattery = true
+        s.externalConnected = true
+        s.percent = 60
+        s.voltage = 12_000      // mV
+        s.amperage = 3_000      // mA into the battery: 36 W, fast charging
+        s.timeToFull = 40
+        s.timeToEmpty = 300
+        #expect(s.mode.isCharging)
+        #expect(s.remainingMinutes == 40)
+        #expect(MenuBarText.text(MenuBarReading(s), MenuBarOptions(showTime: true), locale: english) == "+36 W 0:40")
+    }
+
     @MainActor @Test func remainingMinutesFollowTheChargeDirection() {
         var s = BatterySnapshot()
         s.hasBattery = true
@@ -80,6 +112,28 @@ struct MenuBarTextTests {
         s.fullyCharged = true
         s.percent = 100
         #expect(s.remainingMinutes == nil)
+    }
+}
+
+@Suite("Menu bar width")
+@MainActor
+struct MenuBarWidthTests {
+    @Test func widthDependsOnDigitCountNotOnTheDigits() {
+        // The pairs the system's own label drew at different widths.
+        #expect(MenuBarImage.textWidth("-6.1 W 8:32") == MenuBarImage.textWidth("-6.8 W 8:32"))
+        #expect(MenuBarImage.textWidth("-13.1 W") == MenuBarImage.textWidth("-23.3 W"))
+        #expect(MenuBarImage.textWidth("100% +41 W") == MenuBarImage.textWidth("100% +17 W"))
+        #expect(MenuBarImage.textWidth("-9.9 W") < MenuBarImage.textWidth("-10.0 W"))
+    }
+
+    @Test func imageWidthFollowsTheText() {
+        let iconOnly = MenuBarImage.make(symbol: "battery.100percent", text: "")
+        let a = MenuBarImage.make(symbol: "battery.100percent", text: "-6.1 W")
+        let b = MenuBarImage.make(symbol: "battery.100percent", text: "-6.8 W")
+        #expect(iconOnly.size.width > 1)
+        #expect(a.size.width > iconOnly.size.width)
+        #expect(a.size == b.size)
+        #expect(a.isTemplate)
     }
 }
 

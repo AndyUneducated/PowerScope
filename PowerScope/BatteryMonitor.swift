@@ -282,17 +282,26 @@ final class BatteryMonitor {
 
     /// Deletes every stored sample and starts the charts again from now. The PD timeline and
     /// issue counts are kept; they have their own clear.
-    func clearHistory() {
+    ///
+    /// Throws when the store could not be emptied. Nothing is cleared in that case, so the
+    /// charts never show an empty history that would come back at the next launch.
+    func clearHistory() throws {
+        if let context = container?.mainContext {
+            try Self.deleteAllSamples(in: context)
+        }
         history.removeAll()
         window.removeAll()
         windowStart = .now
-        guard let context = container?.mainContext else { return }
-        try? Self.deleteAllSamples(in: context)
     }
 
     nonisolated static func deleteAllSamples(in context: ModelContext) throws {
-        try context.delete(model: PowerSample.self)
-        try context.save()
+        do {
+            try context.delete(model: PowerSample.self)
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
     }
 
     func points(since start: Date) -> ArraySlice<HistoryPoint> {

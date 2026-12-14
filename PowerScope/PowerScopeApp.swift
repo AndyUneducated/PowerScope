@@ -42,6 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // settled, bring its windows back with the same one in front.
         guard hadWindows else { return }
         DispatchQueue.main.async {
+            // `activate()` only asks, and the system declines once the app has just lost its
+            // Dock icon: measured, the Settings window was left without focus. The older
+            // call is the one that keeps it in front.
             NSApp.activate(ignoringOtherApps: true)
             front?.makeKeyAndOrderFront(nil)
         }
@@ -96,26 +99,5 @@ struct PowerScopeApp: App {
             SettingsView()
                 .environment(monitor)
         }
-    }
-}
-
-struct MenuBarLabel: View {
-    let snapshot: BatterySnapshot
-    @Environment(\.openWindow) private var openWindow
-    @AppStorage(SettingsKey.showPercent) private var showPercent = false
-    @AppStorage(SettingsKey.power) private var power = MenuBarPower.battery
-    @AppStorage(SettingsKey.powerDecimals) private var decimals = false
-    @AppStorage(SettingsKey.showTime) private var showTime = false
-
-    var body: some View {
-        let text = MenuBarText.text(MenuBarReading(snapshot),
-                                    MenuBarOptions(showPercent: showPercent, power: power, decimals: decimals, showTime: showTime))
-        HStack(spacing: 4) {
-            Image(systemName: snapshot.batterySymbol)
-            if !text.isEmpty {
-                Text(text).monospacedDigit()
-            }
-        }
-        .onAppear { AppDelegate.openMainWindow = { openWindow(id: "main") } }
     }
 }

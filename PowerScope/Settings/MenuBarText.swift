@@ -7,18 +7,23 @@ nonisolated struct MenuBarReading: Equatable {
     var systemLoadW: Double?
     var inputW: Double?
     var minutesLeft: Int?
+    /// False on a Mac without a battery, where charge and battery power mean nothing.
+    var hasBattery = true
 
-    init(percent: Int, batteryW: Double?, systemLoadW: Double?, inputW: Double?, minutesLeft: Int?) {
+    init(percent: Int, batteryW: Double?, systemLoadW: Double?, inputW: Double?, minutesLeft: Int?,
+         hasBattery: Bool = true) {
         self.percent = percent
         self.batteryW = batteryW
         self.systemLoadW = systemLoadW
         self.inputW = inputW
         self.minutesLeft = minutesLeft
+        self.hasBattery = hasBattery
     }
 
     @MainActor init(_ snapshot: BatterySnapshot) {
         self.init(percent: snapshot.percent, batteryW: snapshot.batteryPowerW, systemLoadW: snapshot.systemLoadW,
-                  inputW: snapshot.inputPowerW, minutesLeft: snapshot.remainingMinutes)
+                  inputW: snapshot.inputPowerW, minutesLeft: snapshot.remainingMinutes,
+                  hasBattery: snapshot.hasBattery)
     }
 }
 
@@ -34,8 +39,13 @@ nonisolated enum MenuBarText {
     /// Empty when everything is off, which leaves the icon alone.
     static func text(_ reading: MenuBarReading, _ options: MenuBarOptions, locale: Locale = .current) -> String {
         var parts: [String] = []
-        if options.showPercent { parts.append("\(reading.percent)%") }
+        if options.showPercent, reading.hasBattery { parts.append("\(reading.percent)%") }
         switch options.power {
+        case .battery where !reading.hasBattery:
+            // No battery to report on: show what the Mac draws, or leave the icon alone.
+            if reading.systemLoadW != nil {
+                parts.append(power(reading.systemLoadW, signed: false, decimals: options.decimals, locale: locale))
+            }
         case .battery: parts.append(power(reading.batteryW, signed: true, decimals: options.decimals, locale: locale))
         case .systemLoad: parts.append(power(reading.systemLoadW, signed: false, decimals: options.decimals, locale: locale))
         case .input: parts.append(power(reading.inputW, signed: false, decimals: options.decimals, locale: locale))

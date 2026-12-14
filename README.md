@@ -55,7 +55,7 @@
 
 ### 🧭 App
 - 🪟 Main window with Overview, Charging, History, Battery Health and Raw Data pages
-- 📍 Menu bar item with live power by default (battery power, system load or input power), optional percentage and time remaining, and a panel with the key numbers
+- 📍 Menu bar item with live power by default (battery power, system load or input power), optional percentage and time remaining, and a panel with the key numbers; the text is drawn with fixed-width digits so the item does not shift as the numbers change, and a Mac without a battery shows its system load
 - ⚙️ Settings window (⌘,): what the menu bar shows, launch at login, hiding the Dock icon, °C or °F, and clearing the stored history
 - 🚪 With the Dock icon hidden the app opens straight into the menu bar without the main window; opening it again from Finder or Spotlight brings the window back
 - 💤 Keeps sampling from the menu bar after the window closes, at about 1.8 % of one core
@@ -233,7 +233,7 @@ Three rules, defined in `Theme.swift`. Nothing else gets a color.
 ---
 
 ## 🧪 Tests
-96 Swift Testing tests in `PowerScopeTests/`, run on every push by [GitHub Actions](https://github.com/AndyUneducated/PowerScope/actions/workflows/ci.yml). They replay PD data captured from a real Mac with Apple's 140 W adapter over three cables:
+102 Swift Testing tests in `PowerScopeTests/`, run on every push by [GitHub Actions](https://github.com/AndyUneducated/PowerScope/actions/workflows/ci.yml). They replay PD data captured from a real Mac with Apple's 140 W adapter over three cables:
 - 🔬 **Decoding**: 60 W, 94 W and 140 W PDOs, EPR AVS, PPS, source flags, EPR positions, RDOs
 - 🧭 **Contract resolution**: stale RDO, RDO catching up, 5 V fallback, stale power budget, PMU vs selection, AVS, PPS, RDO-only
 - 🚨 **Event detection**: counter deltas, counter resets, new ports, contract transitions, current appearing, the 60 s fold window
@@ -246,7 +246,7 @@ Three rules, defined in `Theme.swift`. Nothing else gets a color.
 - 🎨 **Color rules**: level and speed scales at every stop, interpolation and clamping, the speed hue sweep, speed tiers, battery thresholds, battery assisting, reading levels
 - ⭕ **Ring and budget bar**: inner ring scale, cap and visibility, the amber reversed ring, captions, and the Mac / Battery / Spare legend
 - 🔌 **Ports and stale data**: only live (registered) sources count as in use; controllers without an attached charger are never used for the contract, and there is no contract on battery
-- ⚙️ **Settings**: menu bar text for every option (signs, values near zero, missing readings, time, everything off), °C and °F conversion and the regional default, clearing history without touching PD events
+- ⚙️ **Settings**: menu bar text for every option (signs, values near zero, missing readings, time, everything off), °C and °F conversion and the regional default, clearing history without touching PD events, a failed clear that reports the error and keeps the samples, fixed menu bar width, a Mac without a battery
 - 📊 History downsampling, formatting and registry parsing
 
 ```bash

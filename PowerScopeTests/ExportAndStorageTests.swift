@@ -140,4 +140,28 @@ struct StoreMigrationTests {
         #expect(try context.fetchCount(FetchDescriptor<PowerScope.PowerSample>()) == 0)
         #expect(try context.fetchCount(FetchDescriptor<PDEvent>()) == 1)
     }
+
+    @Test func failedClearReportsTheErrorAndKeepsTheSamples() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "powerscope-readonly-\(UUID().uuidString).store")
+        defer {
+            for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(at: URL(filePath: url.path + suffix)) }
+        }
+        do {
+            let writable = try ModelContainer(for: PowerScope.PowerSample.self, PDEvent.self,
+                                              configurations: ModelConfiguration(url: url))
+            let context = ModelContext(writable)
+            let point = HistoryPoint(date: Date(timeIntervalSince1970: 1_795_500_000), percent: 80, voltage: 12.2,
+                                     current: -1.5, batteryPower: -18, inputPower: 0, systemLoad: 18, temperature: 30,
+                                     isCharging: false, onExternalPower: false)
+            context.insert(PowerScope.PowerSample(point: point))
+            try context.save()
+        }
+
+        // The same store, opened so that nothing can be written.
+        let readOnly = try ModelContainer(for: PowerScope.PowerSample.self, PDEvent.self,
+                                          configurations: ModelConfiguration(url: url, allowsSave: false))
+        let context = ModelContext(readOnly)
+        #expect(throws: (any Error).self) { try BatteryMonitor.deleteAllSamples(in: context) }
+        #expect(try context.fetchCount(FetchDescriptor<PowerScope.PowerSample>()) == 1)
+    }
 }

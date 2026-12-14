@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var launchAtLogin = LoginItem.isEnabled
     @State private var loginMessage: String?
     @State private var confirmingClear = false
+    @State private var clearError: String?
 
     var body: some View {
         Form {
@@ -54,10 +55,21 @@ struct SettingsView: View {
         }
         .onChange(of: hideDockIcon) { AppDelegate.applyDockPolicy() }
         .confirmationDialog("Clear all recorded history?", isPresented: $confirmingClear) {
-            Button("Clear History", role: .destructive) { monitor.clearHistory() }
+            Button("Clear History", role: .destructive) {
+                do {
+                    try monitor.clearHistory()
+                } catch {
+                    clearError = error.localizedDescription
+                }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This deletes every stored sample. Charts start again from now. This cannot be undone.")
+        }
+        .alert("History could not be cleared", isPresented: Binding(get: { clearError != nil }, set: { if !$0 { clearError = nil } })) {
+            Button("OK") { clearError = nil }
+        } message: {
+            Text("Nothing was deleted. \(clearError ?? "")")
         }
     }
 
