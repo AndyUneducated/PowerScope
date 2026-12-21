@@ -19,10 +19,16 @@
 // early return (defer), SIGINT/SIGTERM/SIGHUP/SIGQUIT (DispatchSource handlers that restore
 // then exit), exit() (atexit), and as a best effort on crashes (SIGABRT/SIGILL/SIGTRAP/
 // SIGSEGV/SIGBUS). Restoring means F<n>md = 0 for every fan touched, then Ftst = 0 if set.
+// SIGPIPE is ignored, so a closed output pipe (e.g. `| tee` killed by Ctrl-C) cannot kill the
+// process before it restores; restores always write first and print afterwards.
+// NOT covered: SIGKILL (kill -9, Force Quit) and power loss cannot be caught and may leave
+// F0md = 1 (fan held at a fixed target). Recover with:
+//   sudo swift scripts/fan-spike.swift --restore     (or reboot)
 //
 // Run:
 //   sudo swift scripts/fan-spike.swift              # the write test (needs root)
 //   swift scripts/fan-spike.swift --read-only       # print fan keys only, no root, no writes
+//   sudo swift scripts/fan-spike.swift --restore    # force every fan back to automatic (needs root)
 //
 // Self-contained: does not import any PowerScope code.
 
@@ -30,6 +36,8 @@ import Foundation
 import IOKit
 
 setlinebuf(stdout)
+// A closed stdout pipe must never kill the process before it restores automatic.
+signal(SIGPIPE, SIG_IGN)
 
 // MARK: - Minimal SMC client
 
@@ -154,17 +162,21 @@ func zeroPayload(_ size: UInt32) -> [UInt8] { [UInt8](repeating: 0, count: Int(s
 @discardableResult
 func restoreAutomatic(verbose: Bool) -> Bool {
     stateLock.lock(); defer { stateLock.unlock() }
+    // All writes first; messages are printed only after every restore write has been issued.
+    var messages: [String] = []
     var ok = true
     for (key, size) in touchedModeKeys {
-        let err = writeRaw(key, zeroPayload(size), size: size)
-        if let err { ok = false; print("  RESTORE FAILED: \(key) = 0: \(err)") }
-        else if verbose { print("  restored \(key) = 0 (automatic)") }
+        if let err = writeRaw(key, zeroPayload(size), size: size) {
+            ok = false; messages.append("  RESTORE FAILED: \(key) = 0: \(err)")
+        } else if verbose { messages.append("  restored \(key) = 0 (automatic)") }
     }
     if let size = ftstSetSize {
-        let err = writeRaw("Ftst", zeroPayload(size), size: size)
-        if let err { ok = false; print("  RESTORE FAILED: Ftst = 0: \(err)") }
-        else if verbose { print("  restored Ftst = 0") }
+        if let err = writeRaw("Ftst", zeroPayload(size), size: size) {
+            ok = false; messages.append("  RESTORE FAILED: Ftst = 0: \(err)")
+        } else if verbose { messages.append("  restored Ftst = 0") }
     }
+    for message in messages { print(message) }
+    if !ok { print("  Run:  sudo swift scripts/fan-spike.swift --restore   (or reboot)") }
     return ok
 }
 
@@ -209,7 +221,8 @@ func installSafetyHandlers() {
         source.setEventHandler {
             stateLock.lock()
             aborting = true
-            print("\nCaught signal \(sig) — restoring automatic fan control…")
+            restoreAutomatic(verbose: false) // restore before any output
+            print("\nCaught signal \(sig) — restored automatic fan control.")
             restoreAutomatic(verbose: true)
             printFinalModes()
             exit(128 + sig)
@@ -241,6 +254,41 @@ func runReadOnly() {
     } else {
         print("Ftst not present")
     }
+}
+
+// MARK: - Restore mode
+
+/// Forces every fan back to automatic: F<n>md = 0 for each fan whose md reads non-zero
+/// (or can't be read), then Ftst = 0 if Ftst exists. Same type/size checks as the test.
+func runRestore() -> Bool {
+    var ok = true
+    var messages: [String] = []
+    let n = fanCount()
+    if n < 1 { messages.append("FNum unreadable or 0; no fans to restore"); ok = false }
+    for i in 0 ..< n {
+        let key = "F\(i)md"
+        guard let info = keyInfo(key) else { messages.append("\(key) not present, skipped"); continue }
+        guard info.type == "ui8 ", info.size == 1 else {
+            ok = false; messages.append("\(key) is [\(info.type)/\(info.size)], expected [ui8 /1]; refusing to write"); continue
+        }
+        let md = readNumber(key)
+        if md == 0 { messages.append("\(key) already 0 (automatic)"); continue }
+        if let err = writeRaw(key, zeroPayload(info.size), size: info.size) {
+            ok = false; messages.append("\(key) = 0 FAILED: \(err)")
+        } else { messages.append("\(key) was \(fmt(md)), wrote 0") }
+    }
+    if let info = keyInfo("Ftst") {
+        if info.type == "ui8 ", info.size == 1 {
+            if let err = writeRaw("Ftst", zeroPayload(info.size), size: info.size) {
+                ok = false; messages.append("Ftst = 0 FAILED: \(err)")
+            } else { messages.append("wrote Ftst = 0") }
+        } else {
+            ok = false; messages.append("Ftst is [\(info.type)/\(info.size)], expected [ui8 /1]; refusing to write")
+        }
+    } else { messages.append("Ftst not present") }
+    for message in messages { print(message) }
+    printFinalModes()
+    return ok
 }
 
 // MARK: - Write test
@@ -356,7 +404,7 @@ func runSpike() throws -> [MethodResult] {
     installSafetyHandlers()
     defer {
         print("\nFinal restore:")
-        if !restoreAutomatic(verbose: true) { print("  WARNING: a restore write failed — check `swift scripts/fan-spike.swift --read-only`") }
+        if !restoreAutomatic(verbose: true) { print("  WARNING: a restore write failed — run `sudo swift scripts/fan-spike.swift --restore` (or reboot)") }
     }
 
     let fans = fanCount()
@@ -395,9 +443,10 @@ func runSpike() throws -> [MethodResult] {
 
 let args = Array(CommandLine.arguments.dropFirst())
 
-guard args.isEmpty || args == ["--read-only"] else {
-    print("usage: sudo swift scripts/fan-spike.swift        (write test, needs root)")
-    print("       swift scripts/fan-spike.swift --read-only (print fan keys, no writes)")
+guard args.isEmpty || args == ["--read-only"] || args == ["--restore"] else {
+    print("usage: sudo swift scripts/fan-spike.swift           (write test, needs root)")
+    print("       swift scripts/fan-spike.swift --read-only    (print fan keys, no writes)")
+    print("       sudo swift scripts/fan-spike.swift --restore (force all fans to automatic, needs root)")
     exit(2)
 }
 
@@ -413,9 +462,13 @@ if args == ["--read-only"] {
 
 guard geteuid() == 0 else {
     print("Refusing to run: writing fan keys needs root.")
-    print("Run:  sudo swift scripts/fan-spike.swift")
+    print("Run:  sudo swift scripts/fan-spike.swift\(args == ["--restore"] ? " --restore" : "")")
     print("(or without root:  swift scripts/fan-spike.swift --read-only)")
     exit(1)
+}
+
+if args == ["--restore"] {
+    exit(runRestore() ? 0 : 1)
 }
 
 do {
