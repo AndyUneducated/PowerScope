@@ -136,9 +136,19 @@ code: a throwaway script, run by the owner with `sudo`, that sets one fan to man
 reads back `F0Ac`, and restores automatic. If no write method works on this Mac, sections 2
 and the control parts of 3–4 are dropped and only the read-only parts ship.
 
+**Spike result (2026-12-21, Mac17,6 M5 Max, macOS 27.3).** The plain method works: writing
+`F0md = 1` then `F0Tg` (as `flt`) took fan 0 from 0 rpm to the 4349 rpm target, and `F0md`
+stayed 1 for the whole 10 s. `Ftst` does not exist on this Mac. Two things the helper must
+allow for:
+- In automatic mode an idle fan can sit at **0 rpm**, below `F<n>Mn` (1350). So "Automatic"
+  can be quieter than Manual 0 %, which means `F<n>Mn`, not off.
+- A stopped fan took **about 7 s** to start turning. The self-test must therefore aim at a
+  target far from the current speed (25 % or 75 % of the range, whichever is farther) and wait
+  up to 12 s, not "a small step for a few seconds".
+
 **Other Macs.** PowerScope is released publicly, and the spike covers one model. So there is
 no model allow-list: when fan control is enabled, the helper runs a self-test (set manual at
-the current speed plus a small step for a few seconds, read back, restore automatic), trying
+25 % or 75 % of the range, whichever is farther from the current speed, for up to 12 s, read back, restore automatic), trying
 the plain method first and the test-mode method second, and remembers which worked. If neither
 does, the controls are replaced by "Fan control is not supported on this Mac" and the helper
 is uninstalled. *(my call)*
