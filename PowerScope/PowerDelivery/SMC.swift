@@ -8,6 +8,7 @@ final class SMC {
 
     private var connection: io_connect_t = 0
     private var keyInfo: [UInt32: (size: UInt32, type: UInt32)] = [:]
+    private var cachedKeys: [String]?
 
     // Offsets into the 80-byte SMCKeyData_t structure used by the AppleSMC user client.
     private enum Offset {
@@ -16,12 +17,14 @@ final class SMC {
         static let dataType = 32
         static let result = 40
         static let command = 42
+        static let index = 44
         static let bytes = 48
     }
 
     private enum Command: UInt8 {
         case readBytes = 5
         case readKeyInfo = 9
+        case readIndex = 8
     }
 
     private init() {
@@ -45,7 +48,48 @@ final class SMC {
         guard let output = call(input), output[Offset.result] == 0 else { return nil }
 
         let bytes = Array(output[Offset.bytes ..< Offset.bytes + Int(min(info.size, 32))])
-        return decode(bytes, type: typeName(info.type))
+        return SMC.decode(bytes, type: typeName(info.type))
+    }
+
+    /// Raw bytes and four-char type of a key, for types `decode` does not handle.
+    func rawValue(_ key: String) -> (type: String, bytes: [UInt8])? {
+        guard connection != 0, let code = fourCC(key), let info = info(for: code) else { return nil }
+        var input = [UInt8](repeating: 0, count: 80)
+        write(code, into: &input, at: Offset.key)
+        write(info.size, into: &input, at: Offset.dataSize)
+        input[Offset.command] = Command.readBytes.rawValue
+        guard let output = call(input), output[Offset.result] == 0 else { return nil }
+        let bytes = Array(output[Offset.bytes ..< Offset.bytes + Int(min(info.size, 32))])
+        return (typeName(info.type), bytes)
+    }
+
+    /// Number of keys the SMC exposes (`#KEY`, a big-endian ui32 even on Apple Silicon).
+    func keyCount() -> Int? {
+        guard let raw = rawValue("#KEY"), raw.bytes.count >= 4 else { return nil }
+        return SMC.decodeKeyCount(raw.bytes)
+    }
+
+    static func decodeKeyCount(_ bytes: [UInt8]) -> Int {
+        bytes.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+    }
+
+    /// Key name at the given index, or nil past the end / on failure.
+    func key(at index: Int) -> String? {
+        guard connection != 0, index >= 0 else { return nil }
+        var input = [UInt8](repeating: 0, count: 80)
+        write(UInt32(index), into: &input, at: Offset.index)
+        input[Offset.command] = Command.readIndex.rawValue
+        guard let output = call(input), output[Offset.result] == 0 else { return nil }
+        return typeName(read(output, at: Offset.key))
+    }
+
+    /// Names of every key, enumerated once and cached. Reads names only, never values.
+    func allKeys() -> [String] {
+        if let cachedKeys { return cachedKeys }
+        let count = keyCount() ?? 0
+        let keys = (0 ..< count).compactMap { key(at: $0) }
+        cachedKeys = keys
+        return keys
     }
 
     private func info(for code: UInt32) -> (size: UInt32, type: UInt32)? {
@@ -69,7 +113,7 @@ final class SMC {
     }
 
     /// Apple Silicon SMC values are little-endian.
-    private func decode(_ bytes: [UInt8], type: String) -> Double? {
+    static func decode(_ bytes: [UInt8], type: String) -> Double? {
         func le<T: FixedWidthInteger>(_: T.Type) -> T? {
             guard bytes.count >= MemoryLayout<T>.size else { return nil }
             return bytes.withUnsafeBytes { T(littleEndian: $0.loadUnaligned(as: T.self)) }
