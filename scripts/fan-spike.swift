@@ -4,7 +4,9 @@
 //
 // What it does (write mode, root only):
 //   1. Reads FNum, F0md, F0Ac, F0Mn, F0Mx and checks key types with SMC command 9.
-//   2. Method A: writes F0md = 1 and F0Tg = min + 0.5·(max − min), then holds for 10 s,
+//   2. Method A: writes F0md = 1 and F0Tg = whichever of min + 0.25·(max − min) and
+//      min + 0.75·(max − min) is farther from F0Ac read just before the write (clamped to
+//      [F0Mn, F0Mx]; overrides the brief's 0.5 target), then holds for 10 s,
 //      printing elapsed, F0Ac, F0Tg and F0md once per second. Restores F0md = 0.
 //   3. Restores automatic and waits 5 s so the fan settles, printing F0Ac.
 //   4. Method B: same as A, but first writes Ftst = 1 (only if Ftst exists and is ui8),
@@ -245,7 +247,18 @@ func runReadOnly() {
 
 struct SpikeError: Error, CustomStringConvertible { let description: String }
 
-struct Context { let mdInfo: KeyInfo; let tgInfo: KeyInfo; let mn: Double; let mx: Double; let target: Double }
+struct Context { let mdInfo: KeyInfo; let tgInfo: KeyInfo; let mn: Double; let mx: Double }
+
+/// Of the 25 % and 75 % points of [mn, mx], the one farther from the current speed, so a working
+/// write must move the fan by a clear margin. Clamped to [mn, mx]. Returns the target and why.
+func chooseTarget(ac: Double, mn: Double, mx: Double) -> (target: Double, reason: String) {
+    let low = mn + 0.25 * (mx - mn), high = mn + 0.75 * (mx - mn)
+    let pickHigh = abs(high - ac) >= abs(low - ac)
+    let target = min(max(pickHigh ? high : low, mn), mx)
+    let reason = "F0Ac \(fmt(ac)) is \(fmt(abs(high - ac))) rpm from 75 % (\(fmt(high))) and "
+        + "\(fmt(abs(low - ac))) rpm from 25 % (\(fmt(low))); chose \(pickHigh ? "75 %" : "25 %") (farther)"
+    return (target, reason)
+}
 
 struct MethodResult { let name: String; let verdict: String }
 
@@ -275,31 +288,40 @@ func runMethod(_ name: String, useFtst: Bool, _ ctx: Context) -> MethodResult {
         print("  wrote Ftst = 1")
     }
 
-    let ac0 = readNumber("F0Ac")
-    print("  baseline F0Ac = \(fmt(ac0)), target = \(fmt(ctx.target))")
+    guard let ac0 = readNumber("F0Ac") else {
+        restoreAutomatic(verbose: true)
+        return MethodResult(name: name, verdict: "SKIPPED (could not read F0Ac before writing)")
+    }
+    let (target, reason) = chooseTarget(ac: ac0, mn: ctx.mn, mx: ctx.mx)
+    guard target >= ctx.mn, target <= ctx.mx else {
+        restoreAutomatic(verbose: true)
+        return MethodResult(name: name, verdict: "SKIPPED (target \(fmt(target)) outside [\(fmt(ctx.mn)), \(fmt(ctx.mx))])")
+    }
+    print("  baseline F0Ac = \(fmt(ac0)), target = \(fmt(target))")
+    print("  target choice: \(reason)")
 
     guard guardedWrite("F0md", uint8Payload(1, ctx.mdInfo), info: ctx.mdInfo) else {
         restoreAutomatic(verbose: true)
         return MethodResult(name: name, verdict: "DOES NOT WORK (F0md = 1 write failed)")
     }
     print("  wrote F0md = 1")
-    guard guardedWrite("F0Tg", floatPayload(ctx.target, ctx.tgInfo), info: ctx.tgInfo) else {
+    guard guardedWrite("F0Tg", floatPayload(target, ctx.tgInfo), info: ctx.tgInfo) else {
         restoreAutomatic(verbose: true)
         return MethodResult(name: name, verdict: "DOES NOT WORK (F0Tg write failed)")
     }
-    print("  wrote F0Tg = \(fmt(ctx.target))")
+    print("  wrote F0Tg = \(fmt(target))")
 
     let start = Date()
     var mdAlwaysOne = true
     var bestToward = -Double.infinity
-    let direction: Double = (ac0 ?? 0) <= ctx.target ? 1 : -1
+    let direction: Double = ac0 <= target ? 1 : -1
     for second in 0 ... 10 {
         if second > 0 { Thread.sleep(until: start.addingTimeInterval(Double(second))) }
         let ac = readNumber("F0Ac"), tg = readNumber("F0Tg"), md = readNumber("F0md")
         let elapsed = String(format: "%4.1f", Date().timeIntervalSince(start))
         print("  t=\(elapsed)s  F0Ac=\(fmt(ac))  F0Tg=\(fmt(tg))  F0md=\(fmt(md))")
         if md != 1 { mdAlwaysOne = false }
-        if let ac, let ac0 { bestToward = max(bestToward, (ac - ac0) * direction) }
+        if let ac { bestToward = max(bestToward, (ac - ac0) * direction) }
     }
 
     print("  restoring automatic…")
@@ -315,7 +337,7 @@ func runMethod(_ name: String, useFtst: Bool, _ ctx: Context) -> MethodResult {
         if !mdAlwaysOne { why.append("F0md did not read 1 throughout") }
         verdict = "DOES NOT WORK (" + why.joined(separator: "; ") + ")"
     }
-    if let ac0, abs(ctx.target - ac0) < 300 {
+    if abs(target - ac0) < 300 {
         verdict += " — NOTE: baseline was within 300 rpm of target, result inconclusive"
     }
     return MethodResult(name: name, verdict: verdict)
@@ -360,9 +382,7 @@ func runSpike() throws -> [MethodResult] {
     guard mn.isFinite, mx.isFinite, mn > 0, mn < mx else {
         throw SpikeError(description: "F0Mn/F0Mx look wrong (\(mn), \(mx))")
     }
-    let target = mn + 0.5 * (mx - mn)
-    guard target >= mn, target <= mx else { throw SpikeError(description: "target \(target) outside [\(mn), \(mx)]") }
-    let ctx = Context(mdInfo: mdInfo, tgInfo: tgInfo, mn: mn, mx: mx, target: target)
+    let ctx = Context(mdInfo: mdInfo, tgInfo: tgInfo, mn: mn, mx: mx)
 
     var results: [MethodResult] = []
     results.append(runMethod("A", useFtst: false, ctx))
