@@ -99,7 +99,7 @@ enum HistoryMetric: String, CaseIterable, Identifiable {
                               }
                           })]
         case .fanSpeed:
-            [MetricSeries(name: "Fan speed", color: Palette.system, value: { $0.fanPercent })]
+            [MetricSeries(name: "Fan speed", color: Palette.other, value: { $0.fanPercent })]
         }
     }
 }

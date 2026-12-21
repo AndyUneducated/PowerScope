@@ -51,6 +51,14 @@ struct ThemeTests {
         #expect(snapshot(percent: 60, onPower: true, watts: -10).stateColor == Tone.attention.color)
     }
 
+    @Test func allSensorsLinkOpensTemperatureSection() {
+        let nav = AppNavigation()
+        #expect(nav.rawSection == .battery)
+        nav.showTemperatureSensors()
+        #expect(nav.page == .raw)
+        #expect(nav.rawSection == .temperature)
+    }
+
     @Test func chipTemperatureLevels() {
         #expect(ReadingLevel.chipTemperature(84.9) == .normal)
         #expect(ReadingLevel.chipTemperature(85) == .attention)

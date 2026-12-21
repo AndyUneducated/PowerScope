@@ -84,11 +84,13 @@ struct CoolingPage<Controls: View>: View {
                         InfoRow(label: "Battery, \(t.batteryTemperatures.count) sensor\(t.batteryTemperatures.count == 1 ? "" : "s")",
                                 value: range(t.batteryTemperatures))
                     }
-                    Button("All sensors") { navigation.page = .raw }
+                    Button("All sensors") { navigation.showTemperatureSensors() }
                         .buttonStyle(.link)
                 }
                 Card(title: "Last hour", symbol: "chart.xyaxis.line") {
+                    Text("Chip temperature").font(.caption).foregroundStyle(.secondary)
                     HistoryChart(metric: .chipTemperature, range: .hour, compact: true).frame(height: 110)
+                    Text("Fan speed").font(.caption).foregroundStyle(.secondary)
                     HistoryChart(metric: .fanSpeed, range: .hour, compact: true).frame(height: 110)
                 }
             }

@@ -32,12 +32,28 @@ enum Page: String, CaseIterable, Identifiable {
     }
 }
 
+/// The two lists on the Raw Data page.
+enum RawSection: String, CaseIterable, Identifiable {
+    case battery = "Battery keys"
+    case temperature = "Temperature sensors"
+    var id: Self { self }
+}
+
 /// Which page the main window shows. Shared so the Settings command (⌘,) can switch to the
 /// Settings page from outside the window.
 @Observable
 final class AppNavigation {
     /// `-page charging` on the command line opens a specific page.
     var page: Page? = Page(rawValue: UserDefaults.standard.string(forKey: "page") ?? "") ?? .overview
+    /// The Raw Data list to open first. Raw Data takes it on appearing and resets it, so
+    /// only a link that sets it (Cooling's "All sensors") changes the default.
+    var rawSection: RawSection = .battery
+
+    /// Opens Raw Data on the temperature sensors.
+    func showTemperatureSensors() {
+        rawSection = .temperature
+        page = .raw
+    }
 }
 
 struct ContentView: View {
@@ -375,16 +391,11 @@ struct RawRow: Identifiable {
 }
 
 struct RawDataPage: View {
-    private enum Section: String, CaseIterable, Identifiable {
-        case battery = "Battery keys"
-        case temperature = "Temperature sensors"
-        var id: Self { self }
-    }
-
     @Environment(BatteryMonitor.self) private var monitor
+    @Environment(AppNavigation.self) private var navigation
     @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
     @State private var query = ""
-    @State private var section: Section = .battery
+    @State private var section: RawSection = .battery
 
     private func matches(_ strings: String...) -> Bool {
         query.isEmpty || strings.contains { $0.localizedCaseInsensitiveContains(query) }
@@ -402,7 +413,7 @@ struct RawDataPage: View {
     var body: some View {
         VStack(spacing: 0) {
             Picker("Data", selection: $section) {
-                ForEach(Section.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(RawSection.allCases) { Text($0.rawValue).tag($0) }
             }
             .labelsHidden()
             .pickerStyle(.segmented)
@@ -414,7 +425,11 @@ struct RawDataPage: View {
             }
         }
         .searchable(text: $query, prompt: "Search keys or values")
-        .onAppear { monitor.includeRawData = true; monitor.includeThermalSensors = true }
+        .onAppear {
+            section = navigation.rawSection
+            navigation.rawSection = .battery
+            monitor.includeRawData = true; monitor.includeThermalSensors = true
+        }
         .onDisappear { monitor.includeRawData = false; monitor.includeThermalSensors = false }
     }
 
