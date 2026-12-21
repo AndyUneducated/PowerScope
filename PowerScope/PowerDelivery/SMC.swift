@@ -38,17 +38,8 @@ final class SMC {
 
     /// Reads a numeric key. Returns nil if the key does not exist or has an unsupported type.
     func value(_ key: String) -> Double? {
-        guard connection != 0, let code = fourCC(key) else { return nil }
-        guard let info = info(for: code) else { return nil }
-
-        var input = [UInt8](repeating: 0, count: 80)
-        write(code, into: &input, at: Offset.key)
-        write(info.size, into: &input, at: Offset.dataSize)
-        input[Offset.command] = Command.readBytes.rawValue
-        guard let output = call(input), output[Offset.result] == 0 else { return nil }
-
-        let bytes = Array(output[Offset.bytes ..< Offset.bytes + Int(min(info.size, 32))])
-        return SMC.decode(bytes, type: typeName(info.type))
+        guard let raw = rawValue(key) else { return nil }
+        return SMC.decode(raw.bytes, type: raw.type)
     }
 
     /// Raw bytes and four-char type of a key, for types `decode` does not handle.
