@@ -11,7 +11,9 @@ enum CSVExport {
             "battery_current_a", "battery_power_w", "input_power_w", "system_load_w",
             "input_voltage_v", "input_voltage_min_v", "input_voltage_max_v",
             "negotiated_voltage_v", "negotiated_current_a",
-            "battery_temperature_c", "charging", "external_power",
+            "battery_temperature_c",
+            "chip_temperature_c", "chip_temperature_min_c", "chip_temperature_max_c", "fan_percent",
+            "charging", "external_power",
         ]
         let rows = points.map { p in
             [
@@ -20,7 +22,10 @@ enum CSVExport {
                 number(p.current, 3), number(p.batteryPower, 2), number(p.inputPower, 2), number(p.systemLoad, 2),
                 number(p.inputVoltage, 3), number(p.inputVoltageMin, 3), number(p.inputVoltageMax, 3),
                 number(p.contractVoltage, 2), number(p.contractCurrent, 2),
-                number(p.temperature, 2), p.isCharging ? "1" : "0", p.onExternalPower ? "1" : "0",
+                number(p.temperature, 2),
+                number(p.chipTemperature, 2), number(p.chipTemperatureMin, 2), number(p.chipTemperatureMax, 2),
+                number(p.fanPercent, 1),
+                p.isCharging ? "1" : "0", p.onExternalPower ? "1" : "0",
             ]
         }
         return csv(header: header, rows: rows)

@@ -39,6 +39,50 @@ struct CSVExportTests {
         #expect(!header.contains(",temperature_c"))
     }
 
+    @Test func csvIncludesChipAndFanColumns() throws {
+        var point = HistoryPoint(date: Date(timeIntervalSince1970: 1_795_500_000), percent: 44, voltage: 12,
+                                 current: 1, batteryPower: 10, inputPower: 20, systemLoad: 10,
+                                 temperature: 36.7, isCharging: true, onExternalPower: true)
+        point.chipTemperature = 61.234
+        point.chipTemperatureMin = 55
+        point.chipTemperatureMax = 70.5
+        point.fanPercent = 42.4
+        let lines = CSVExport.history([point]).split(separator: "\n").map(String.init)
+        let header = lines[0].split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+        let row = lines[1].split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+        #expect(header.count == row.count)
+        let i = try #require(header.firstIndex(of: "battery_temperature_c"))
+        #expect(Array(header[(i + 1)...(i + 4)]) == ["chip_temperature_c", "chip_temperature_min_c",
+                                                     "chip_temperature_max_c", "fan_percent"])
+        #expect(Array(row[(i + 1)...(i + 4)]) == ["61.23", "55.00", "70.50", "42.4"])
+    }
+
+    @Test func newMetricsHaveTitlesAndUnits() {
+        #expect(HistoryMetric.chipTemperature.title == "Chip Temperature")
+        #expect(HistoryMetric.chipTemperature.unit == TemperatureUnit.current.symbol)
+        #expect(HistoryMetric.fanSpeed.title == "Fan Speed")
+        #expect(HistoryMetric.fanSpeed.unit == "%")
+        #expect(HistoryMetric.fanSpeed.digits == 0)
+        var point = HistoryPoint(date: .now, percent: 1, voltage: 1, current: 1, batteryPower: 1, inputPower: 1,
+                                 systemLoad: 1, temperature: nil, isCharging: false, onExternalPower: false)
+        point.chipTemperature = 50
+        point.fanPercent = 30
+        #expect(HistoryMetric.fanSpeed.series.first?.value(point) == 30)
+        #expect(HistoryMetric.chipTemperature.series.first?.value(point) == TemperatureUnit.current.convert(50))
+    }
+
+    @Test func windowAveragesChipTemperature() throws {
+        let thermals = [80.0, 90, 100].map { ThermalSnapshot(chipTemperature: $0, fanPercent: $0 - 70) }
+        let stats = BatteryMonitor.thermalStats(thermals)
+        let chip = try #require(stats.chip)
+        #expect(chip.avg == 90)
+        #expect(chip.min == 80)
+        #expect(chip.max == 100)
+        #expect(stats.fanPercent == 20)
+        #expect(BatteryMonitor.thermalStats([ThermalSnapshot()]).chip == nil)
+        #expect(BatteryMonitor.thermalStats([]).fanPercent == nil)
+    }
+
     @Test func temperatureMetricTitle() {
         #expect(HistoryMetric.temperature.title == "Battery Temperature")
     }
@@ -124,11 +168,32 @@ struct StoreMigrationTests {
         #expect(try context.fetchCount(FetchDescriptor<PDEvent>()) == 1)
     }
 
+    @Test func oldStoreOpens() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appending(path: "powerscope-old-\(UUID().uuidString).store")
+        defer { for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(at: URL(filePath: url.path + suffix)) } }
+        do {
+            let old = try ModelContainer(for: Schema(versionedSchema: StoreSchemaV1.self),
+                                         configurations: ModelConfiguration(url: url))
+            let context = ModelContext(old)
+            context.insert(StoreSchemaV1.PowerSample(timestamp: Date(timeIntervalSince1970: 1_795_000_000), voltage: 11.5))
+            try context.save()
+        }
+        let current = try ModelContainer(for: PowerScope.PowerSample.self, PDEvent.self,
+                                         configurations: ModelConfiguration(url: url))
+        let sample = try #require(try ModelContext(current).fetch(FetchDescriptor<PowerScope.PowerSample>()).first)
+        #expect(sample.chipTemperature == nil)
+        #expect(sample.chipTemperatureMin == nil)
+        #expect(sample.chipTemperatureMax == nil)
+        #expect(sample.fanPercent == nil)
+    }
+
     @Test func samplePointRoundTrip() {
         let point = HistoryPoint(date: .now, percent: 80, voltage: 12.2, current: -1.5, batteryPower: -18,
                                  inputPower: 0, systemLoad: 18, temperature: nil, isCharging: false, onExternalPower: false,
                                  voltageMin: 12.1, voltageMax: 12.3, inputVoltage: nil, inputVoltageMin: nil,
-                                 inputVoltageMax: nil, contractVoltage: nil, contractCurrent: nil)
+                                 inputVoltageMax: nil, contractVoltage: nil, contractCurrent: nil,
+                                 chipTemperature: 61, chipTemperatureMin: 55, chipTemperatureMax: 70, fanPercent: 33)
         #expect(PowerSample(point: point).point == point)
     }
 

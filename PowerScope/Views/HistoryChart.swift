@@ -35,7 +35,7 @@ struct MetricSeries {
 }
 
 enum HistoryMetric: String, CaseIterable, Identifiable {
-    case power, current, voltage, inputVoltage, percent, temperature
+    case power, current, voltage, inputVoltage, percent, temperature, chipTemperature, fanSpeed
     var id: Self { self }
 
     var title: String {
@@ -46,6 +46,8 @@ enum HistoryMetric: String, CaseIterable, Identifiable {
         case .inputVoltage: "Input Voltage"
         case .percent: "Charge"
         case .temperature: "Battery Temperature"
+        case .chipTemperature: "Chip Temperature"
+        case .fanSpeed: "Fan Speed"
         }
     }
 
@@ -54,14 +56,14 @@ enum HistoryMetric: String, CaseIterable, Identifiable {
         case .power: "W"
         case .current: "A"
         case .voltage, .inputVoltage: "V"
-        case .percent: "%"
-        case .temperature: TemperatureUnit.current.symbol
+        case .percent, .fanSpeed: "%"
+        case .temperature, .chipTemperature: TemperatureUnit.current.symbol
         }
     }
 
     var digits: Int {
         switch self {
-        case .percent: 0
+        case .percent, .fanSpeed: 0
         case .voltage, .inputVoltage, .current: 2
         default: 1
         }
@@ -88,6 +90,16 @@ enum HistoryMetric: String, CaseIterable, Identifiable {
             // The capture list reads the unit once per chart rather than once per point.
             [MetricSeries(name: "Battery temperature", color: Palette.other,
                           value: { [unit = TemperatureUnit.current] in $0.temperature.map(unit.convert) })]
+        case .chipTemperature:
+            [MetricSeries(name: "Chip temperature", color: Palette.other,
+                          value: { [unit = TemperatureUnit.current] in $0.chipTemperature.map(unit.convert) },
+                          range: { [unit = TemperatureUnit.current] p in
+                              p.chipTemperatureMin.flatMap { lo in
+                                  p.chipTemperatureMax.map { (unit.convert(lo), unit.convert($0)) }
+                              }
+                          })]
+        case .fanSpeed:
+            [MetricSeries(name: "Fan speed", color: Palette.system, value: { $0.fanPercent })]
         }
     }
 }

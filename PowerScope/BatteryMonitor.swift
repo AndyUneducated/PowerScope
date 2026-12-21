@@ -24,6 +24,8 @@ final class BatteryMonitor {
     static let liveWindow: TimeInterval = 180
 
     private(set) var snapshot: BatterySnapshot
+    /// Latest chip temperature and fan reading; updated every tick, also on Macs without a battery.
+    private(set) var thermal = ThermalSnapshot()
     private(set) var history: [HistoryPoint] = []
     private(set) var live: [LiveReading] = []
     private(set) var events: [PDEvent] = []
@@ -33,6 +35,9 @@ final class BatteryMonitor {
 
     @ObservationIgnored private let container: ModelContainer?
     @ObservationIgnored private var window: [BatterySnapshot] = []
+    /// One thermal reading per entry of `window`, for the chip temperature statistics.
+    @ObservationIgnored private var thermalWindow: [ThermalSnapshot] = []
+    @ObservationIgnored private let thermalReader = ThermalReader()
     @ObservationIgnored private var windowStart = Date.now
     @ObservationIgnored private var lastPruneDate = Date.distantPast
     @ObservationIgnored private var lastReadDate = Date.distantPast
@@ -47,6 +52,9 @@ final class BatteryMonitor {
     @ObservationIgnored var includeRawData = false {
         didSet { if includeRawData { lastReadDate = .distantPast; tick() } }
     }
+
+    /// Set while the Raw Data page is open: a full sensor read costs ~60 ms against ~6 ms for chip-only.
+    @ObservationIgnored var includeThermalSensors = false
 
     init() {
         container = Self.makeContainer()
@@ -85,9 +93,11 @@ final class BatteryMonitor {
         snapshot = BatteryReader.read(now: now, includeRaw: includeRawData)
         appendLive(snapshot)
         trackPowerDelivery(snapshot)
+        thermal = thermalReader.read(includeSensors: includeThermalSensors)
 
         guard snapshot.hasBattery else { return }
         window.append(snapshot)
+        thermalWindow.append(thermal)
         if now.timeIntervalSince(windowStart) >= Self.sampleInterval - 0.25 {
             flushWindow(endingAt: now)
         }
@@ -108,7 +118,7 @@ final class BatteryMonitor {
     }
 
     private func flushWindow(endingAt end: Date) {
-        defer { window.removeAll(); windowStart = end }
+        defer { window.removeAll(); thermalWindow.removeAll(); windowStart = end }
         guard let last = window.last else { return }
 
         func stats(_ values: [Double]) -> (avg: Double, min: Double, max: Double)? {
@@ -120,6 +130,8 @@ final class BatteryMonitor {
         let volts = stats(window.compactMap { $0.smc.batteryVoltage ?? $0.voltageV })
         let input = stats(window.compactMap(\.inputVoltageV))
         let avg = { (key: (BatterySnapshot) -> Double?) in stats(self.window.compactMap(key))?.avg }
+
+        let thermalStats = Self.thermalStats(thermalWindow)
 
         let point = HistoryPoint(
             date: end,
@@ -135,12 +147,25 @@ final class BatteryMonitor {
             voltageMin: volts?.min, voltageMax: volts?.max,
             inputVoltage: input?.avg, inputVoltageMin: input?.min, inputVoltageMax: input?.max,
             contractVoltage: last.pd.contract.map { Double($0.voltage) / 1000 },
-            contractCurrent: last.pd.contract?.current.map { Double($0) / 1000 }
+            contractCurrent: last.pd.contract?.current.map { Double($0) / 1000 },
+            chipTemperature: thermalStats.chip?.avg, chipTemperatureMin: thermalStats.chip?.min,
+            chipTemperatureMax: thermalStats.chip?.max, fanPercent: thermalStats.fanPercent
         )
         history.append(point)
         guard let context = container?.mainContext else { return }
         context.insert(PowerSample(point: point))
         try? context.save()
+    }
+
+    /// Chip temperature avg/min/max and mean fan position over one history window.
+    nonisolated static func thermalStats(_ window: [ThermalSnapshot])
+        -> (chip: (avg: Double, min: Double, max: Double)?, fanPercent: Double?) {
+        let chips = window.compactMap(\.chipTemperature)
+        let fans = window.compactMap(\.fanPercent)
+        let chip = chips.min().flatMap { lo in
+            chips.max().map { (avg: chips.reduce(0, +) / Double(chips.count), min: lo, max: $0) }
+        }
+        return (chip, fans.isEmpty ? nil : fans.reduce(0, +) / Double(fans.count))
     }
 
     // MARK: Power Delivery tracking
@@ -291,6 +316,7 @@ final class BatteryMonitor {
         }
         history.removeAll()
         window.removeAll()
+        thermalWindow.removeAll()
         windowStart = .now
     }
 

@@ -26,6 +26,10 @@ final class PowerSample {
     var inputVoltageMax: Double?
     var contractVoltage: Double? // V, negotiated PD voltage at the end of the window
     var contractCurrent: Double? // A, negotiated PD current
+    var chipTemperature: Double? // °C, CPU/GPU die average over the window
+    var chipTemperatureMin: Double?
+    var chipTemperatureMax: Double?
+    var fanPercent: Double?      // %, mean fan position within its min–max range, window average
 
     init(point: HistoryPoint) {
         timestamp = point.date
@@ -45,6 +49,10 @@ final class PowerSample {
         inputVoltageMax = point.inputVoltageMax
         contractVoltage = point.contractVoltage
         contractCurrent = point.contractCurrent
+        chipTemperature = point.chipTemperature
+        chipTemperatureMin = point.chipTemperatureMin
+        chipTemperatureMax = point.chipTemperatureMax
+        fanPercent = point.fanPercent
     }
 
     var point: HistoryPoint {
@@ -53,7 +61,9 @@ final class PowerSample {
                      temperature: temperature, isCharging: isCharging, onExternalPower: onExternalPower,
                      voltageMin: voltageMin, voltageMax: voltageMax,
                      inputVoltage: inputVoltage, inputVoltageMin: inputVoltageMin, inputVoltageMax: inputVoltageMax,
-                     contractVoltage: contractVoltage, contractCurrent: contractCurrent)
+                     contractVoltage: contractVoltage, contractCurrent: contractCurrent,
+                     chipTemperature: chipTemperature, chipTemperatureMin: chipTemperatureMin,
+                     chipTemperatureMax: chipTemperatureMax, fanPercent: fanPercent)
     }
 }
 
@@ -76,6 +86,10 @@ nonisolated struct HistoryPoint: Hashable, Sendable {
     var inputVoltageMax: Double?
     var contractVoltage: Double?
     var contractCurrent: Double?
+    var chipTemperature: Double?
+    var chipTemperatureMin: Double?
+    var chipTemperatureMax: Double?
+    var fanPercent: Double?
 }
 
 /// A change in the USB-C PD link. Repeats of the same kind on the same port within

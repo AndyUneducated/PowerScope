@@ -266,6 +266,8 @@ struct HistoryPage: View {
         case .inputVoltage: "powerplug"
         case .percent: "battery.75percent"
         case .temperature: "thermometer.medium"
+        case .chipTemperature: "cpu"
+        case .fanSpeed: "fan"
         }
     }
 }
