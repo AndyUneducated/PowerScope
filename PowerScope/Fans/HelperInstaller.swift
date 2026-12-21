@@ -111,11 +111,14 @@ nonisolated enum HelperInstaller {
     /// then loads it.
     ///
     /// The helper is copied from the user-writable app bundle, so it is first copied to a
-    /// root-owned staging file and its cdhash checked against `helperCDHash` (read by the app
-    /// before the password prompt); a binary swapped in meanwhile aborts the install before
-    /// anything else changes. The client file pins the app by path and cdhash. A stored
+    /// root-owned, root-only (0700) staging file and its signature verified against
+    /// `helperCDHash` (read by the app before the password prompt); a binary swapped or patched
+    /// meanwhile aborts the install before anything else changes. Only then is it made 0755. The client file pins the app by path and cdhash. A stored
     /// self-test result is dropped so the new helper starts unverified.
-    static func installScript(helperSource: String, helperCDHash: String, client: FanClientRecord) -> String {
+    /// Nil unless both cdhashes are 40 hex digits (they go into the script).
+    static func installScript(helperSource: String, helperCDHash: String, client: FanClientRecord) -> String? {
+        let hash = helperCDHash.lowercased()
+        guard FanClientRecord.isCDHash(hash), FanClientRecord.isCDHash(client.cdhash) else { return nil }
         let helper = shellQuote(FanHelperProtocol.helperPath)
         let clientFile = shellQuote(FanHelperProtocol.clientPathFile)
         let plist = shellQuote(FanHelperProtocol.launchDaemonPath)
@@ -126,9 +129,9 @@ nonisolated enum HelperInstaller {
             + "/bin/chmod 0755 /Library/PrivilegedHelperTools\n"
             + "STAGE=$(/usr/bin/mktemp /Library/PrivilegedHelperTools/.local.powerscope.fanhelper.XXXXXX)\n"
             + "trap '/bin/rm -f \"$STAGE\"' EXIT\n"
-            + "/usr/bin/install -o root -g wheel -m 0755 \(shellQuote(helperSource)) \"$STAGE\"\n"
-            + "GOT=$(/usr/bin/codesign -dvvv \"$STAGE\" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p')\n"
-            + "if [ \"$GOT\" != \(shellQuote(helperCDHash)) ]; then /bin/rm -f \"$STAGE\"; echo \(helperChangedMarker) >&2; exit 3; fi\n"
+            + "/usr/bin/install -o root -g wheel -m 0700 \(shellQuote(helperSource)) \"$STAGE\"\n"
+            + verifyLine(cdhash: hash) + "\n"
+            + "/bin/chmod 0755 \"$STAGE\"\n"
             + stopService
             + "/bin/rm -f \(shellQuote(FanHelperProtocol.methodFile))\n"
             + "/bin/mv -f \"$STAGE\" \(helper)\n"
@@ -141,6 +144,15 @@ nonisolated enum HelperInstaller {
             + "/usr/sbin/chown root:wheel \(plist)\n"
             + "/bin/chmod 0644 \(plist)\n"
             + "/bin/launchctl bootstrap system \(plist)\n"
+    }
+
+    /// Verifies the staged helper's signature: every code page must match its CodeDirectory,
+    /// and that CodeDirectory must have `cdhash`. (`codesign -d` only displays the hash and would
+    /// pass a byte-patched binary.) On failure the staged file is removed and the script exits 3
+    /// with `helperChangedMarker`. `cdhash` must already be validated hex.
+    static func verifyLine(cdhash: String) -> String {
+        "/usr/bin/codesign --verify --strict -R \(shellQuote("=cdhash H\"" + cdhash + "\"")) \"$STAGE\""
+            + " || { /bin/rm -f \"$STAGE\"; echo \(helperChangedMarker) >&2; exit 3; }"
     }
 
     // MARK: Code identity

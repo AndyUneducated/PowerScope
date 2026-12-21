@@ -383,8 +383,9 @@ final class FanController {
         guard let helperHash = fileCDHash(embeddedHelperPath) else {
             throw fail("The fan helper inside PowerScope.app is missing or not signed.")
         }
-        let script = HelperInstaller.installScript(helperSource: embeddedHelperPath, helperCDHash: helperHash,
-                                                   client: FanClientRecord(path: executablePath, cdhash: appHash))
+        guard let script = HelperInstaller.installScript(helperSource: embeddedHelperPath, helperCDHash: helperHash,
+                                                         client: FanClientRecord(path: executablePath, cdhash: appHash))
+        else { throw fail("PowerScope's code signature could not be read, so fan control cannot be set up.") }
         do {
             try await runner.run(shellScript: script)
         } catch FanControlError.cancelled {

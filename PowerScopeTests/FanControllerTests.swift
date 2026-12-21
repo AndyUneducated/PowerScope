@@ -452,7 +452,7 @@ struct FanControllerTests {
         try await c.install()
         let script = try #require(runner.scripts.first)
         #expect(script.contains("'/Applications/PowerScope.app/Contents/MacOS/PowerScope' '\(Self.appHash)' > "))
-        #expect(script.contains("if [ \"$GOT\" != '\(Self.helperHash)' ]"))
+        #expect(script.contains("/usr/bin/codesign --verify --strict -R '=cdhash H\"\(Self.helperHash)\"' \"$STAGE\""))
     }
 
     @Test func swappedHelperAbortsInstall() async {

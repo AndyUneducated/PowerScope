@@ -10,7 +10,7 @@ struct HelperInstallerTests {
 
     private func script(executable: String = "/Applications/PowerScope.app/Contents/MacOS/PowerScope") -> String {
         HelperInstaller.installScript(helperSource: helperSource, helperCDHash: helperHash,
-                                      client: FanClientRecord(path: executable, cdhash: appHash))
+                                      client: FanClientRecord(path: executable, cdhash: appHash))!
     }
 
     @Test func locationMustBeApplications() {
@@ -36,35 +36,108 @@ struct HelperInstallerTests {
         #expect(script.contains("/bin/rm -f '/Library/PrivilegedHelperTools/local.powerscope.fanhelper.method'"))
     }
 
-    /// The helper is staged root-owned, its cdhash checked, and only then is anything replaced.
+    /// The helper is staged root-only, its signature verified against the expected cdhash, and
+    /// only then made executable for others and moved; nothing is replaced before the check.
     @Test func installScriptVerifiesStagedHelperBeforeChangingAnything() {
         let script = script()
         let lines = script.split(separator: "\n").map(String.init)
         func index(_ prefix: String) -> Int? { lines.firstIndex { $0.hasPrefix(prefix) } }
         #expect(lines.contains("STAGE=$(/usr/bin/mktemp /Library/PrivilegedHelperTools/.local.powerscope.fanhelper.XXXXXX)"))
-        #expect(lines.contains("/usr/bin/install -o root -g wheel -m 0755 '\(helperSource)' \"$STAGE\""))
-        #expect(lines.contains("GOT=$(/usr/bin/codesign -dvvv \"$STAGE\" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p')"))
-        #expect(lines.contains("if [ \"$GOT\" != '\(helperHash)' ]; then /bin/rm -f \"$STAGE\"; echo POWERSCOPE_HELPER_CHANGED >&2; exit 3; fi"))
+        #expect(lines.contains("/usr/bin/install -o root -g wheel -m 0700 '\(helperSource)' \"$STAGE\""))
+        #expect(lines.contains("/usr/bin/codesign --verify --strict -R '=cdhash H\"\(helperHash)\"' \"$STAGE\" || { /bin/rm -f \"$STAGE\"; echo POWERSCOPE_HELPER_CHANGED >&2; exit 3; }"))
+        #expect(lines.contains("/bin/chmod 0755 \"$STAGE\""))
         #expect(lines.contains("/bin/mv -f \"$STAGE\" '/Library/PrivilegedHelperTools/local.powerscope.fanhelper'"))
-        let check = index("if [ \"$GOT\""), bootout = index("/bin/launchctl bootout"),
+        #expect(!script.contains("codesign -d"))
+        let install = index("/usr/bin/install"), check = index("/usr/bin/codesign --verify"),
+            chmod = index("/bin/chmod 0755 \"$STAGE\""), bootout = index("/bin/launchctl bootout"),
             method = index("/bin/rm -f '/Library/PrivilegedHelperTools/local.powerscope.fanhelper.method'"),
             move = index("/bin/mv -f \"$STAGE\"")
-        #expect(check != nil && bootout != nil && method != nil && move != nil)
-        #expect(check! < bootout! && check! < method! && check! < move!)
+        #expect([install, check, chmod, bootout, method, move].allSatisfy { $0 != nil })
+        #expect(install! < check! && check! < chmod! && chmod! < bootout! && check! < method! && check! < move!)
         // The helper is never copied straight from the bundle to its final path.
         #expect(!script.contains("'\(helperSource)' '/Library/PrivilegedHelperTools/local.powerscope.fanhelper'"))
     }
 
-    /// The comparison really works in `/bin/sh`: the matching value passes, any other aborts
-    /// with the marker. Run with a fake `codesign` output instead of the staged file.
-    @Test func cdhashComparisonInShell() throws {
-        let check = script().split(separator: "\n").first { $0.hasPrefix("if [ \"$GOT\"") }.map(String.init)!
-        let pass = try run("/bin/sh", ["-c", "GOT='\(helperHash)'; STAGE=/nonexistent; \(check); echo ok"])
-        #expect(pass.out == "ok\n")
-        let fail = try run("/bin/sh", ["-c", "GOT='\(appHash)'; STAGE=/nonexistent; \(check); echo ok"])
-        #expect(fail.out == "")
-        #expect(fail.err.contains(HelperInstaller.helperChangedMarker))
-        #expect(fail.status == 3)
+    /// The requirement survives both quoting layers intact.
+    @Test func verifyLineQuotingSurvivesAppleScript() throws {
+        let line = HelperInstaller.verifyLine(cdhash: helperHash)
+        let out = try run("/usr/bin/osascript", ["-e", "return " + HelperInstaller.appleScriptString(line)])
+        #expect(out.out == line + "\n")
+        #expect(line.contains("'=cdhash H\"\(helperHash)\"'"))
+    }
+
+    @Test func badHashesYieldNoScript() {
+        let client = FanClientRecord(path: "/Applications/PowerScope.app/Contents/MacOS/PowerScope", cdhash: appHash)
+        #expect(HelperInstaller.installScript(helperSource: helperSource, helperCDHash: "abc' ; rm -rf / '", client: client) == nil)
+        #expect(HelperInstaller.installScript(helperSource: helperSource, helperCDHash: String(helperHash.dropLast()), client: client) == nil)
+        var bad = client
+        bad.cdhash = "not-a-hash"
+        #expect(HelperInstaller.installScript(helperSource: helperSource, helperCDHash: helperHash, client: bad) == nil)
+        #expect(HelperInstaller.installScript(helperSource: helperSource, helperCDHash: helperHash.uppercased(), client: client) != nil)
+    }
+
+    /// Runs the generated verify line, unprivileged, on temp copies of a real ad-hoc-signed
+    /// binary (the built helper): the original passes; a copy with one code byte patched fails
+    /// (although `codesign -d` still shows the same CDHash), and so does the original checked
+    /// against another hash. Each failure removes the file and exits 3 with the marker.
+    @Test func verifyLineRejectsPatchedBinary() throws {
+        let helper = Bundle.main.bundleURL.appending(path: FanHelperProtocol.embeddedHelperSubpath).path
+        try #require(FileManager.default.fileExists(atPath: helper))
+        let expected = try #require(HelperInstaller.cdhash(ofFileAt: helper))
+        let dir = FileManager.default.temporaryDirectory.appending(path: "verify-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func stage(_ name: String, patch: Bool) throws -> String {
+            let url = dir.appending(path: name)
+            var data = try Data(contentsOf: URL(fileURLWithPath: helper))
+            if patch {
+                let offset = try #require(Self.codeSignatureOffset(data)) / 2
+                data[offset] ^= 0xFF
+            }
+            try data.write(to: url)
+            return url.path
+        }
+        func verify(_ path: String, hash: String) throws -> (out: String, err: String, status: Int32) {
+            try run("/bin/sh", ["-c", "STAGE=\(HelperInstaller.shellQuote(path)); "
+                                + HelperInstaller.verifyLine(cdhash: hash) + "; echo ok"])
+        }
+
+        let original = try stage("original", patch: false)
+        let ok = try verify(original, hash: expected)
+        #expect(ok.out == "ok\n")
+        #expect(ok.status == 0)
+        #expect(FileManager.default.fileExists(atPath: original))
+
+        let patched = try stage("patched", patch: true)
+        // The display-only check the old script used cannot tell the difference.
+        let shown = try run("/usr/bin/codesign", ["-dvvv", patched])
+        #expect((shown.out + shown.err).contains("CDHash=\(expected)"))
+        let bad = try verify(patched, hash: expected)
+        #expect(bad.out == "")
+        #expect(bad.status == 3)
+        #expect(bad.err.contains(HelperInstaller.helperChangedMarker))
+        #expect(!FileManager.default.fileExists(atPath: patched))
+
+        let other = try stage("other", patch: false)
+        let wrong = try verify(other, hash: String(repeating: "0", count: 40))
+        #expect(wrong.status == 3)
+        #expect(wrong.err.contains(HelperInstaller.helperChangedMarker))
+    }
+
+    /// File offset of the code signature (`LC_CODE_SIGNATURE` dataoff) in a thin 64-bit Mach-O.
+    private static func codeSignatureOffset(_ data: Data) -> Int? {
+        func u32(_ at: Int) -> UInt32 {
+            data.subdata(in: at ..< at + 4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+        }
+        guard data.count > 32, u32(0) == 0xFEED_FACF else { return nil }
+        var at = 32
+        for _ in 0 ..< Int(u32(16)) {
+            let cmd = u32(at), size = Int(u32(at + 4))
+            if cmd == 0x1D { return Int(u32(at + 8)) }
+            at += size
+        }
+        return nil
     }
 
     /// Security's cdhash for the embedded helper is the `CDHash=` that `codesign -dvvv` prints,

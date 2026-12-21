@@ -163,7 +163,9 @@ struct FanControls: View {
                 }
                 .font(.callout)
             }
-            if let message = fans.message, fans.availability != .unsupported {
+            // In Unsupported the label above already says it; other messages (a failed removal) still show.
+            if let message = fans.message, message != FanController.unsupportedMessage,
+               message != FanController.unsupportedRemoveMessage {
                 Text(message).font(.callout).foregroundStyle(Tone.critical.foreground)
             }
         }
