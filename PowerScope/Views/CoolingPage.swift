@@ -135,7 +135,7 @@ struct FanControls: View {
         let thermal = monitor.thermal
         VStack(alignment: .leading, spacing: 12) {
             Divider()
-            if fans.mode == .automatic, anotherAppIsControlling(thermal) {
+            if fans.anotherAppIsControlling(thermal.fans, now: .now) {
                 Label("Another app is controlling the fans.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(Tone.attention.foreground)
             }
@@ -143,7 +143,13 @@ struct FanControls: View {
             case .noFans:
                 EmptyView()
             case .unsupported:
-                Label(FanController.unsupportedMessage, systemImage: "fan.slash").foregroundStyle(.secondary)
+                Label(fans.canRemove ? FanController.unsupportedRemoveMessage : FanController.unsupportedMessage,
+                      systemImage: "fan.slash")
+                    .foregroundStyle(.secondary)
+                if fans.canRemove {
+                    Button("Remove fan control…") { Task { try? await fans.uninstall() } }
+                        .disabled(fans.isBusy)
+                }
             case .notInstalled, .needsUpdate:
                 setup
             case .installed:
@@ -157,7 +163,7 @@ struct FanControls: View {
                 }
                 .font(.callout)
             }
-            if let message = fans.message, message != FanController.unsupportedMessage {
+            if let message = fans.message, fans.availability != .unsupported {
                 Text(message).font(.callout).foregroundStyle(Tone.critical.foreground)
             }
         }
@@ -165,13 +171,6 @@ struct FanControls: View {
         .onChange(of: fans.mode) { _, mode in
             if case let .manual(p) = mode { draft = p }
         }
-    }
-
-    /// Fans in manual that PowerScope did not put there. The readings lag a write by up to a
-    /// second, so a change of PowerScope's own is given a few seconds to show.
-    private func anotherAppIsControlling(_ thermal: ThermalSnapshot) -> Bool {
-        guard thermal.fans.contains(where: \.isManual) else { return false }
-        return fans.lastChange.map { Date.now.timeIntervalSince($0) > 3 } ?? true
     }
 
     @ViewBuilder private var setup: some View {

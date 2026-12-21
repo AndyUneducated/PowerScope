@@ -114,6 +114,9 @@ private struct FanControlSettingsRow: View {
                     Text(status).foregroundStyle(.secondary)
                 }
                 switch fans.availability {
+                case .unsupported where fans.canRemove:
+                    Button("Remove…") { Task { try? await fans.uninstall() } }
+                        .disabled(fans.isBusy)
                 case .notInstalled, .unsupported:
                     Button("Enable…") { Task { try? await fans.install() } }
                         .disabled(fans.isBusy || fans.installBlocker != nil)

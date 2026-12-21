@@ -149,7 +149,7 @@ struct FanSafetyTests {
         let current = FanHelperStatus(version: FanHelperProtocol.version, mode: "automatic",
                                       percent: nil, until: nil, lastRevert: nil, writeMethod: "plain")
         #expect(!current.needsUpdate)
-        #expect(FanHelperProtocol.version == 1)
+        #expect(FanHelperProtocol.version == 2)
     }
 
     @Test func statusRoundTripsThroughJSON() throws {

@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// Runs a shell script as root after the admin password prompt.
 protocol PrivilegedRunner: AnyObject {
@@ -8,11 +9,13 @@ protocol PrivilegedRunner: AnyObject {
 
 enum FanControlError: LocalizedError, Equatable {
     case cancelled
+    case helperChanged
     case failed(String)
 
     var errorDescription: String? {
         switch self {
         case .cancelled: "Cancelled."
+        case .helperChanged: "The helper in PowerScope.app changed during install. Try again."
         case let .failed(message): message
         }
     }
@@ -101,30 +104,69 @@ nonisolated enum HelperInstaller {
         """
     }
 
-    /// Installs (or updates) the helper: binary, client-path file and launchd plist, all
-    /// root:wheel, then loads it. A stored self-test result is dropped so the new helper
-    /// starts unverified and the app runs the self-test again.
-    static func installScript(helperSource: String, executablePath: String) -> String {
+    /// Printed on stderr by the install script when the staged helper is not the one checked.
+    static let helperChangedMarker = "POWERSCOPE_HELPER_CHANGED"
+
+    /// Installs (or updates) the helper: binary, client file and launchd plist, all root:wheel,
+    /// then loads it.
+    ///
+    /// The helper is copied from the user-writable app bundle, so it is first copied to a
+    /// root-owned staging file and its cdhash checked against `helperCDHash` (read by the app
+    /// before the password prompt); a binary swapped in meanwhile aborts the install before
+    /// anything else changes. The client file pins the app by path and cdhash. A stored
+    /// self-test result is dropped so the new helper starts unverified.
+    static func installScript(helperSource: String, helperCDHash: String, client: FanClientRecord) -> String {
         let helper = shellQuote(FanHelperProtocol.helperPath)
-        let client = shellQuote(FanHelperProtocol.clientPathFile)
+        let clientFile = shellQuote(FanHelperProtocol.clientPathFile)
         let plist = shellQuote(FanHelperProtocol.launchDaemonPath)
         return "set -e\n"
             + "umask 022\n"
-            + stopService
-            + "/bin/rm -f \(shellQuote(FanHelperProtocol.methodFile))\n"
             + "/bin/mkdir -p /Library/PrivilegedHelperTools\n"
             + "/usr/sbin/chown root:wheel /Library/PrivilegedHelperTools\n"
             + "/bin/chmod 0755 /Library/PrivilegedHelperTools\n"
-            + "/usr/bin/install -o root -g wheel -m 0755 \(shellQuote(helperSource)) \(helper)\n"
-            + "/bin/rm -f \(client)\n"
-            + "/usr/bin/printf '%s\\n' \(shellQuote(executablePath)) > \(client)\n"
-            + "/usr/sbin/chown root:wheel \(client)\n"
-            + "/bin/chmod 0644 \(client)\n"
+            + "STAGE=$(/usr/bin/mktemp /Library/PrivilegedHelperTools/.local.powerscope.fanhelper.XXXXXX)\n"
+            + "trap '/bin/rm -f \"$STAGE\"' EXIT\n"
+            + "/usr/bin/install -o root -g wheel -m 0755 \(shellQuote(helperSource)) \"$STAGE\"\n"
+            + "GOT=$(/usr/bin/codesign -dvvv \"$STAGE\" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p')\n"
+            + "if [ \"$GOT\" != \(shellQuote(helperCDHash)) ]; then /bin/rm -f \"$STAGE\"; echo \(helperChangedMarker) >&2; exit 3; fi\n"
+            + stopService
+            + "/bin/rm -f \(shellQuote(FanHelperProtocol.methodFile))\n"
+            + "/bin/mv -f \"$STAGE\" \(helper)\n"
+            + "/bin/rm -f \(clientFile)\n"
+            + "/usr/bin/printf '%s\\n%s\\n' \(shellQuote(client.path)) \(shellQuote(client.cdhash)) > \(clientFile)\n"
+            + "/usr/sbin/chown root:wheel \(clientFile)\n"
+            + "/bin/chmod 0644 \(clientFile)\n"
             + "/bin/rm -f \(plist)\n"
             + "/usr/bin/printf '%s' \(shellQuote(launchDaemonPlist)) > \(plist)\n"
             + "/usr/sbin/chown root:wheel \(plist)\n"
             + "/bin/chmod 0644 \(plist)\n"
             + "/bin/launchctl bootstrap system \(plist)\n"
+    }
+
+    // MARK: Code identity
+
+    /// The cdhash (40 hex digits) of this running app.
+    static func selfCDHash() -> String? {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        return cdhash(unsafeBitCast(code, to: SecStaticCode.self))
+    }
+
+    /// The cdhash of the code at `path` (the slice for this Mac's architecture, as `codesign` shows).
+    static func cdhash(ofFileAt path: String) -> String? {
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess,
+              let code else { return nil }
+        return cdhash(code)
+    }
+
+    private static func cdhash(_ code: SecStaticCode) -> String? {
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(code, [], &info) == errSecSuccess,
+              let unique = (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data
+        else { return nil }
+        let hex = FanClientRecord.hex(unique)
+        return FanClientRecord.isCDHash(hex) ? hex : nil
     }
 
     /// Unloads the helper (which reverts the fans) and removes every file it installed or wrote.
@@ -146,6 +188,7 @@ final class OsascriptRunner: PrivilegedRunner {
         guard status != 0 else { return }
         // -128: the user cancelled the password prompt.
         if stderr.contains("-128") { throw FanControlError.cancelled }
+        if stderr.contains(HelperInstaller.helperChangedMarker) { throw FanControlError.helperChanged }
         let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         throw FanControlError.failed(detail.isEmpty ? "The installer failed (status \(status))." : detail)
     }

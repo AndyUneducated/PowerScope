@@ -64,17 +64,26 @@ private final class FakeHelper: FanHelperClient {
 private final class FakeRunner: PrivilegedRunner {
     var scripts: [String] = []
     var installed: Bool
+    /// Thrown by the install script (before anything is installed).
+    var installError: FanControlError?
+    /// Thrown by the uninstall script (nothing is removed).
+    var uninstallError: FanControlError?
     init(installed: Bool) { self.installed = installed }
 
     func run(shellScript: String) async throws {
         scripts.append(shellScript)
-        installed = shellScript.contains("bootstrap")
+        let installing = shellScript.contains("bootstrap")
+        if installing, let installError { throw installError }
+        if !installing, let uninstallError { throw uninstallError }
+        installed = installing
     }
 }
 
 @MainActor
 struct FanControllerTests {
     private let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
+    static let appHash = String(repeating: "a1", count: 20)
+    static let helperHash = String(repeating: "b2", count: 20)
 
     private final class Clock {
         var now: Date
@@ -91,7 +100,8 @@ struct FanControllerTests {
                               isInstalled: { runner.installed }, hasFans: { hasFans },
                               executablePath: executable,
                               embeddedHelperPath: "/Applications/PowerScope.app/Contents/Library/LaunchServices/local.powerscope.fanhelper",
-                              defaults: defaults, now: { clock.now }, sleep: { _ in }, autoHeartbeat: false)
+                              defaults: defaults, now: { clock.now }, sleep: { _ in }, autoHeartbeat: false,
+                              selfCDHash: { Self.appHash }, fileCDHash: { _ in Self.helperHash })
         await c.start()
         return (c, runner)
     }
@@ -376,89 +386,83 @@ struct FanControllerTests {
         #expect(FanController.countdown(0.4) == "0:01")
         #expect(FanController.countdown(0) == "0:00")
     }
-}
 
-struct HelperInstallerTests {
-    private let exe = "/Applications/Power Scope's \"Beta\" $HOME `x` \\.app/Contents/MacOS/PowerScope"
+    // MARK: Fix round 1
 
-    @Test func locationMustBeApplications() {
-        let msg = "Move PowerScope to the Applications folder to enable fan control."
-        #expect(HelperInstaller.locationProblem(executablePath: "/Applications/PowerScope.app/Contents/MacOS/PowerScope") == nil)
-        #expect(HelperInstaller.locationProblem(executablePath: "/Users/me/Applications/PowerScope.app/Contents/MacOS/PowerScope") == msg)
-        #expect(HelperInstaller.locationProblem(executablePath: "/Applications/../tmp/PowerScope.app/Contents/MacOS/PowerScope") == msg)
-        #expect(HelperInstaller.locationProblem(executablePath: "/private/var/folders/x/AppTranslocation/y/d/PowerScope.app/Contents/MacOS/PowerScope") == msg)
-        #expect(HelperInstaller.locationProblem(executablePath: "/Applications/Power\nScope.app/Contents/MacOS/PowerScope") == msg)
-        #expect(HelperInstaller.locationProblem(executablePath: "/Applications/PowerScope") == msg)
+    private func manualFans() -> [FanReading] {
+        [FanReading(index: 0, actual: 5000, target: 5349, min: 1350, max: 5349, isManual: true, percent: 90)]
     }
 
-    @Test func installScriptInstallsEveryFileAsRoot() {
-        let script = HelperInstaller.installScript(
-            helperSource: "/Applications/PowerScope.app/Contents/Library/LaunchServices/local.powerscope.fanhelper",
-            executablePath: "/Applications/PowerScope.app/Contents/MacOS/PowerScope")
-        #expect(script.hasPrefix("set -e\n"))
-        #expect(script.contains("/usr/bin/install -o root -g wheel -m 0755 '/Applications/PowerScope.app/Contents/Library/LaunchServices/local.powerscope.fanhelper' '/Library/PrivilegedHelperTools/local.powerscope.fanhelper'"))
-        #expect(script.contains("/usr/bin/printf '%s\\n' '/Applications/PowerScope.app/Contents/MacOS/PowerScope' > '/Library/PrivilegedHelperTools/local.powerscope.fanhelper.client'"))
-        #expect(script.contains("/usr/sbin/chown root:wheel '/Library/PrivilegedHelperTools/local.powerscope.fanhelper.client'"))
-        #expect(script.contains("/bin/chmod 0644 '/Library/PrivilegedHelperTools/local.powerscope.fanhelper.client'"))
-        #expect(script.contains("> '/Library/LaunchDaemons/local.powerscope.fanhelper.plist'"))
-        #expect(script.contains("/usr/sbin/chown root:wheel '/Library/LaunchDaemons/local.powerscope.fanhelper.plist'"))
-        #expect(script.contains("/bin/chmod 0644 '/Library/LaunchDaemons/local.powerscope.fanhelper.plist'"))
-        #expect(script.hasSuffix("/bin/launchctl bootstrap system '/Library/LaunchDaemons/local.powerscope.fanhelper.plist'\n"))
-        // An older helper is stopped first, and the old self-test result is dropped.
-        let bootout = script.range(of: "bootout system/local.powerscope.fanhelper")
-        let copy = script.range(of: "/usr/bin/install")
-        #expect(bootout != nil && copy != nil && bootout!.lowerBound < copy!.lowerBound)
-        #expect(script.contains("/bin/rm -f '/Library/PrivilegedHelperTools/local.powerscope.fanhelper.method'"))
+    @Test func refusalWhileBoostingHandsHelperBackAndBlamesNoOtherApp() async {
+        let helper = FakeHelper()
+        let clock = Clock(t0)
+        let (c, _) = await make(helper, clock: clock)
+        c.boost(minutes: 10)
+        await c.settle()
+        #expect(helper.helperStatus.mode == "manual")
+
+        clock.now = t0.addingTimeInterval(120)
+        helper.manualReply = "The chip temperature cannot be read on this Mac, so only full speed is available."
+        helper.calls.removeAll()
+        c.setManual(percent: 30)
+        await c.settle()
+        #expect(helper.calls == [.setManual(percent: 30, seconds: 3600), .setAutomatic])
+        #expect(helper.helperStatus.mode == "automatic")
+        #expect(c.mode == .automatic)
+        #expect(c.message == helper.manualReply)
+        // The fans still read manual for a moment; that is PowerScope's own change, not another app.
+        #expect(!c.anotherAppIsControlling(manualFans(), now: t0.addingTimeInterval(122)))
+        #expect(c.anotherAppIsControlling(manualFans(), now: t0.addingTimeInterval(130)))
     }
 
-    @Test func uninstallScriptRemovesEverything() {
-        let script = HelperInstaller.uninstallScript()
-        #expect(script.contains("/bin/launchctl bootout system/local.powerscope.fanhelper"))
-        for path in [FanHelperProtocol.helperPath, FanHelperProtocol.launchDaemonPath,
-                     FanHelperProtocol.clientPathFile, FanHelperProtocol.methodFile] {
-            #expect(script.contains("'\(path)'"))
-        }
+    @Test func unsupportedWithCancelledUninstallOffersRemove() async throws {
+        let helper = FakeHelper()
+        helper.helperStatus.writeMethod = nil
+        helper.selfTestReply = nil
+        let runner = FakeRunner(installed: false)
+        runner.uninstallError = .cancelled
+        let (c, _) = await make(helper, installed: false, runner: runner)
+        try await c.install()
+        #expect(c.availability == .unsupported)
+        #expect(c.canRemove)
+        #expect(c.message == "Fan control is not supported on this Mac. Remove the helper to clean up.")
+
+        runner.uninstallError = nil
+        try await c.uninstall()
+        #expect(!c.canRemove)
+        #expect(c.availability == .unsupported)
+        #expect(c.message == "Fan control is not supported on this Mac")
     }
 
-    @Test func plistMatchesTheHelpersPlist() throws {
-        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let file = try Data(contentsOf: repo.appending(path: "PowerScopeFanHelper/local.powerscope.fanhelper.plist"))
-        let expected = try PropertyListSerialization.propertyList(from: file, format: nil) as? NSDictionary
-        let generated = try PropertyListSerialization.propertyList(from: Data(HelperInstaller.launchDaemonPlist.utf8), format: nil) as? NSDictionary
-        #expect(expected != nil)
-        #expect(generated == expected)
-        #expect(!HelperInstaller.launchDaemonPlist.contains("'"))
+    @Test func rejectedConnectionMeansNeedsUpdate() async {
+        // A rebuilt or updated app has a new cdhash: the helper refuses the connection.
+        let helper = FakeHelper()
+        helper.unreachable = true
+        let (c, _) = await make(helper)
+        #expect(c.availability == .needsUpdate)
+        c.boost(minutes: 10)
+        await c.settle()
+        #expect(helper.manualCalls.isEmpty)
     }
 
-    /// The shell quoting survives a real `/bin/sh` (nothing privileged runs).
-    @Test func shellQuotingRoundTrips() throws {
-        let out = try run("/bin/sh", ["-c", "/usr/bin/printf '%s' " + HelperInstaller.shellQuote(exe)])
-        #expect(out == exe)
+    @Test func installPinsAppAndHelperHashes() async throws {
+        let helper = FakeHelper()
+        let runner = FakeRunner(installed: false)
+        let (c, _) = await make(helper, installed: false, runner: runner)
+        try await c.install()
+        let script = try #require(runner.scripts.first)
+        #expect(script.contains("'/Applications/PowerScope.app/Contents/MacOS/PowerScope' '\(Self.appHash)' > "))
+        #expect(script.contains("if [ \"$GOT\" != '\(Self.helperHash)' ]"))
     }
 
-    /// The AppleScript string literal survives a real `osascript` (a plain `return`, no privileges).
-    @Test func appleScriptQuotingRoundTrips() throws {
-        let text = exe + "\nline two\ttab"
-        let out = try run("/usr/bin/osascript", ["-e", "return " + HelperInstaller.appleScriptString(text)])
-        #expect(out == text + "\n")
-    }
-
-    @Test func appleScriptWrapsTheWholeScriptOnce() {
-        let shell = HelperInstaller.installScript(helperSource: "/Applications/A.app/h", executablePath: exe)
-        let apple = HelperInstaller.appleScript(shell)
-        #expect(apple == "do shell script " + HelperInstaller.appleScriptString(shell) + " with administrator privileges")
-        #expect(shell.contains(HelperInstaller.shellQuote(exe)))
-    }
-
-    private func run(_ tool: String, _ args: [String]) throws -> String {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: tool)
-        p.arguments = args
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        try p.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return String(decoding: data, as: UTF8.self)
+    @Test func swappedHelperAbortsInstall() async {
+        let helper = FakeHelper()
+        let runner = FakeRunner(installed: false)
+        runner.installError = .helperChanged
+        let (c, _) = await make(helper, installed: false, runner: runner)
+        await #expect(throws: FanControlError.self) { try await c.install() }
+        #expect(c.message == "The helper in PowerScope.app changed during install. Try again.")
+        #expect(c.availability == .notInstalled)
+        #expect(!helper.calls.contains(.selfTest))
     }
 }

@@ -4,12 +4,14 @@ import Foundation
 nonisolated enum FanHelperProtocol {
     /// Bump whenever the XPC interface or the helper's behaviour changes; the app offers to
     /// update an installed helper whose `status().version` differs.
-    static let version = 1
+    /// 2: the client file pins the app's cdhash as well as its path (`FanClientRecord`).
+    static let version = 2
 
     static let machServiceName = "local.powerscope.fanhelper"
     static let helperPath = "/Library/PrivilegedHelperTools/local.powerscope.fanhelper"
     static let launchDaemonPath = "/Library/LaunchDaemons/local.powerscope.fanhelper.plist"
-    /// Written at install: the absolute path of the PowerScope executable allowed to connect.
+    /// Written at install: the PowerScope executable allowed to connect, as a `FanClientRecord`
+    /// (path and cdhash, two lines).
     static let clientPathFile = "/Library/PrivilegedHelperTools/local.powerscope.fanhelper.client"
     /// Written by the helper: the write method the self-test found ("plain" or "ftst").
     static let methodFile = "/Library/PrivilegedHelperTools/local.powerscope.fanhelper.method"

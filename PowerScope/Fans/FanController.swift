@@ -27,6 +27,7 @@ final class FanController {
     static let heartbeatInterval: Duration = .seconds(2)
     static let unsupportedKey = "fans.unsupported"
     static let unsupportedMessage = "Fan control is not supported on this Mac"
+    static let unsupportedRemoveMessage = "Fan control is not supported on this Mac. Remove the helper to clean up."
     static let interruptedMessage = "The fan check was interrupted. Try again."
 
     private(set) var mode: Mode = .automatic
@@ -53,6 +54,8 @@ final class FanController {
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let sleep: (Duration) async -> Void
     @ObservationIgnored private let autoHeartbeat: Bool
+    @ObservationIgnored private let selfCDHash: () -> String?
+    @ObservationIgnored private let fileCDHash: (String) -> String?
     @ObservationIgnored private var modeStart: Date?
     @ObservationIgnored private var queue: Task<Void, Never>?
     @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
@@ -65,7 +68,9 @@ final class FanController {
          hasFans: @escaping () -> Bool, executablePath: String, embeddedHelperPath: String,
          defaults: UserDefaults = .standard, now: @escaping () -> Date = { Date() },
          sleep: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-         autoHeartbeat: Bool = true) {
+         autoHeartbeat: Bool = true,
+         selfCDHash: @escaping () -> String? = { HelperInstaller.selfCDHash() },
+         fileCDHash: @escaping (String) -> String? = { HelperInstaller.cdhash(ofFileAt: $0) }) {
         self.client = client
         self.runner = runner
         self.isInstalled = isInstalled
@@ -76,6 +81,8 @@ final class FanController {
         self.now = now
         self.sleep = sleep
         self.autoHeartbeat = autoHeartbeat
+        self.selfCDHash = selfCDHash
+        self.fileCDHash = fileCDHash
         client.onDisconnect = { [weak self] in self?.connectionLost() }
     }
 
@@ -214,6 +221,16 @@ final class FanController {
         return endsAt < start.addingTimeInterval(Self.maxDuration)
     }
 
+    /// Fans in manual that PowerScope did not put there. The readings lag a change by up to a
+    /// second, so a change of PowerScope's own is given a few seconds to show.
+    func anotherAppIsControlling(_ fans: [FanReading], now: Date) -> Bool {
+        guard mode == .automatic, fans.contains(where: \.isManual) else { return false }
+        return lastChange.map { now.timeIntervalSince($0) > 3 } ?? true
+    }
+
+    /// The helper's files are on disk, so "Remove fan control…" makes sense.
+    var canRemove: Bool { isInstalled() }
+
     /// Why this copy of the app may not install the helper, or nil.
     var installBlocker: String? { HelperInstaller.locationProblem(executablePath: executablePath) }
 
@@ -256,13 +273,18 @@ final class FanController {
                 } catch {
                     guard gen == generation else { return }
                     enterAutomatic()
+                    lastChange = now()
                     message = "The fan helper is not answering, so macOS keeps control of the fans."
                     return
                 }
             }
             if let reply, gen == generation {
+                // The helper refused without changing anything, so it may still run an earlier
+                // Manual or Boost: hand it back to macOS too, so the UI is not lying.
                 enterAutomatic()
                 message = reply
+                lastChange = now()
+                _ = try? await client.setAutomatic()
             }
         }
     }
@@ -355,11 +377,20 @@ final class FanController {
         if mode != .automatic { setAutomatic() }
         await settle()
 
+        guard let appHash = selfCDHash() else {
+            throw fail("PowerScope's code signature could not be read, so fan control cannot be set up.")
+        }
+        guard let helperHash = fileCDHash(embeddedHelperPath) else {
+            throw fail("The fan helper inside PowerScope.app is missing or not signed.")
+        }
+        let script = HelperInstaller.installScript(helperSource: embeddedHelperPath, helperCDHash: helperHash,
+                                                   client: FanClientRecord(path: executablePath, cdhash: appHash))
         do {
-            try await runner.run(shellScript: HelperInstaller.installScript(helperSource: embeddedHelperPath,
-                                                                            executablePath: executablePath))
+            try await runner.run(shellScript: script)
         } catch FanControlError.cancelled {
             throw FanControlError.cancelled
+        } catch FanControlError.helperChanged {
+            throw fail(FanControlError.helperChanged.errorDescription ?? "")
         } catch {
             message = "Fan control could not be installed. \(error.localizedDescription)"
             throw error
@@ -400,11 +431,16 @@ final class FanController {
         guard let after, !after.needsUpdate, !sleptDuringSelfTest, after.lastRevert == before.lastRevert else {
             throw fail(Self.interruptedMessage)
         }
-        try? await runner.run(shellScript: HelperInstaller.uninstallScript())
-        client.reset()
         defaults.set(true, forKey: Self.unsupportedKey)
         state = .unsupported
-        message = Self.unsupportedMessage
+        do {
+            try await runner.run(shellScript: HelperInstaller.uninstallScript())
+            client.reset()
+            message = Self.unsupportedMessage
+        } catch {
+            // Cancelled or failed: the daemon is still loaded. `canRemove` keeps Remove on offer.
+            message = Self.unsupportedRemoveMessage
+        }
     }
 
     private func fail(_ text: String) -> FanControlError {
@@ -430,9 +466,12 @@ final class FanController {
             throw error
         }
         client.reset()
-        defaults.removeObject(forKey: Self.unsupportedKey)
-        state = .notInstalled
-        message = nil
+        if state == .unsupported {
+            message = Self.unsupportedMessage
+        } else {
+            state = .notInstalled
+            message = nil
+        }
         lastRevertReason = nil
     }
 
