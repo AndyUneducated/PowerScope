@@ -95,14 +95,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct PowerScopeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var monitor = BatteryMonitor()
+    @State private var monitor: BatteryMonitor
     @State private var navigation = AppNavigation()
+    /// One fan controller for the whole app: the Cooling page, Settings and the menu bar.
+    @State private var fans: FanController
+
+    init() {
+        let monitor = BatteryMonitor()
+        _monitor = State(initialValue: monitor)
+        _fans = State(initialValue: FanController.live(monitor: monitor))
+    }
 
     var body: some Scene {
         Window("PowerScope", id: "main") {
             ContentView()
                 .environment(monitor)
                 .environment(navigation)
+                .environment(fans)
         }
         .defaultSize(width: 1040, height: 760)
         .restorationBehavior(.disabled)
@@ -126,6 +135,7 @@ struct PowerScopeApp: App {
         MenuBarExtra {
             MenuBarPanel()
                 .environment(monitor)
+                .environment(fans)
         } label: {
             MenuBarLabel(snapshot: monitor.snapshot)
         }

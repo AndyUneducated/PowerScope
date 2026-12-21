@@ -1,0 +1,485 @@
+import AppKit
+import Foundation
+import Observation
+
+/// The app side of fan control: talks to the root helper, keeps the countdown, sends the
+/// heartbeat, and installs or removes the helper. One instance for the whole app (Cooling
+/// page, Settings and the menu bar). The helper owns safety; this class only asks, and
+/// follows what the helper reports.
+///
+/// Every helper request goes through one serial queue, so a status poll can never overtake
+/// the request before it.
+@Observable
+final class FanController {
+    enum Mode: Equatable {
+        case automatic
+        case manual(percent: Double)
+        case boost
+    }
+
+    enum Availability: Equatable {
+        case notInstalled, needsUpdate, installed, unsupported, noFans
+    }
+
+    /// A mode never runs longer than this from its start (the helper clamps to the same).
+    static let maxDuration: TimeInterval = 3600
+    static let manualDuration: TimeInterval = 3600
+    static let heartbeatInterval: Duration = .seconds(2)
+    static let unsupportedKey = "fans.unsupported"
+    static let unsupportedMessage = "Fan control is not supported on this Mac"
+    static let interruptedMessage = "The fan check was interrupted. Try again."
+
+    private(set) var mode: Mode = .automatic
+    private(set) var endsAt: Date?
+    private(set) var lastRevertReason: RevertReason?
+    /// Something to tell the user: a refusal from the helper, or why installing failed.
+    private(set) var message: String?
+    /// Installing, checking the fans or removing the helper.
+    private(set) var isBusy = false
+    private(set) var isHeartbeating = false
+    /// When PowerScope last changed the fans. The fan readings lag by up to a second.
+    private(set) var lastChange: Date?
+    private var state: Availability = .notInstalled
+
+    var availability: Availability { hasFans() ? state : .noFans }
+
+    @ObservationIgnored private let client: FanHelperClient
+    @ObservationIgnored private let runner: PrivilegedRunner
+    @ObservationIgnored private let isInstalled: () -> Bool
+    @ObservationIgnored private let hasFans: () -> Bool
+    @ObservationIgnored private let executablePath: String
+    @ObservationIgnored private let embeddedHelperPath: String
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let sleep: (Duration) async -> Void
+    @ObservationIgnored private let autoHeartbeat: Bool
+    @ObservationIgnored private var modeStart: Date?
+    @ObservationIgnored private var queue: Task<Void, Never>?
+    @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
+    /// Bumped by every user choice of mode; a late failure of an older request is ignored.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var selfTestRunning = false
+    @ObservationIgnored private var sleptDuringSelfTest = false
+
+    init(client: FanHelperClient, runner: PrivilegedRunner, isInstalled: @escaping () -> Bool,
+         hasFans: @escaping () -> Bool, executablePath: String, embeddedHelperPath: String,
+         defaults: UserDefaults = .standard, now: @escaping () -> Date = { Date() },
+         sleep: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+         autoHeartbeat: Bool = true) {
+        self.client = client
+        self.runner = runner
+        self.isInstalled = isInstalled
+        self.hasFans = hasFans
+        self.executablePath = executablePath
+        self.embeddedHelperPath = embeddedHelperPath
+        self.defaults = defaults
+        self.now = now
+        self.sleep = sleep
+        self.autoHeartbeat = autoHeartbeat
+        client.onDisconnect = { [weak self] in self?.connectionLost() }
+    }
+
+    /// The app's instance: real XPC, `osascript` for the password prompt.
+    static func live(monitor: BatteryMonitor) -> FanController {
+        let bundle = Bundle.main
+        let executable = bundle.executableURL?.resolvingSymlinksInPath().path ?? ""
+        let helper = bundle.bundleURL.appending(path: FanHelperProtocol.embeddedHelperSubpath).resolvingSymlinksInPath().path
+        var client: FanHelperClient = XPCFanHelperClient()
+        var isInstalled: () -> Bool = {
+            FileManager.default.fileExists(atPath: FanHelperProtocol.launchDaemonPath)
+                || FileManager.default.fileExists(atPath: FanHelperProtocol.helperPath)
+        }
+        #if DEBUG
+        // `-fanPreview YES`: an in-memory helper that touches nothing, to look at the controls.
+        if UserDefaults.standard.bool(forKey: "fanPreview") {
+            client = PreviewFanHelper()
+            isInstalled = { true }
+        }
+        #endif
+        let controller = FanController(
+            client: client, runner: OsascriptRunner(),
+            isInstalled: isInstalled,
+            hasFans: { [weak monitor] in !(monitor?.thermal.fans.isEmpty ?? true) },
+            executablePath: executable, embeddedHelperPath: helper)
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak controller] _ in
+            MainActor.assumeIsolated { controller?.systemWillSleep() }
+        }
+        Task {
+            await controller.start()
+            #if DEBUG
+            switch UserDefaults.standard.string(forKey: "fanPreviewMode") {
+            case "boost": controller.boost(minutes: 10)
+            case "manual": controller.setManual(percent: 40)
+            default: break
+            }
+            #endif
+        }
+        return controller
+    }
+
+    // MARK: Queue
+
+    private func enqueue(_ op: @escaping @MainActor () async -> Void) {
+        let previous = queue
+        queue = Task { await previous?.value; await op() }
+    }
+
+    /// Waits until every request sent so far has been answered.
+    func settle() async {
+        while let q = queue {
+            await q.value
+            if queue == q { break }
+        }
+    }
+
+    // MARK: Start
+
+    /// Finds out whether the helper is installed and current. A relaunched app always starts in
+    /// Automatic: a request a previous run left behind is cancelled.
+    func start() async {
+        enqueue { [self] in await connect() }
+        await settle()
+    }
+
+    private func connect() async {
+        guard isInstalled() else {
+            state = defaults.bool(forKey: Self.unsupportedKey) ? .unsupported : .notInstalled
+            return
+        }
+        do {
+            let s = try await client.status()
+            state = s.needsUpdate || s.writeMethod == nil ? .needsUpdate : .installed
+            if s.mode != "automatic" { _ = try? await client.setAutomatic() }
+        } catch {
+            // Installed but not answering (an older helper, or the app moved): reinstall.
+            state = .needsUpdate
+        }
+    }
+
+    // MARK: Modes
+
+    private var canControl: Bool { state == .installed && !isBusy }
+
+    /// Full speed for `minutes` (at most 60).
+    func boost(minutes: Int) {
+        guard canControl else { return }
+        let t = now()
+        begin(.boost, at: t, until: t.addingTimeInterval(min(Double(minutes) * 60, Self.maxDuration)))
+        sendManual(percent: 100)
+    }
+
+    /// Adds time, up to 60 minutes from the start of the current mode.
+    func extend(minutes: Int = 10) {
+        guard canControl, let start = modeStart, let end = endsAt else { return }
+        let percent: Double
+        switch mode {
+        case .automatic: return
+        case .boost: percent = 100
+        case let .manual(p): percent = p
+        }
+        endsAt = min(end.addingTimeInterval(Double(minutes) * 60), start.addingTimeInterval(Self.maxDuration))
+        sendManual(percent: percent)
+    }
+
+    /// `percent` of each fan's own range (0 % is each fan's minimum speed, not off), for 60
+    /// minutes. Changing the speed while in Manual keeps the end time.
+    func setManual(percent: Double) {
+        guard canControl else { return }
+        let p = percent.isNaN ? 0 : min(max(percent, 0), 100)
+        let t = now()
+        if case .manual = mode, let end = endsAt, end > t {
+            mode = .manual(percent: p)
+            lastChange = t
+        } else {
+            begin(.manual(percent: p), at: t, until: t.addingTimeInterval(Self.manualDuration))
+        }
+        sendManual(percent: p)
+    }
+
+    func setAutomatic() {
+        let wasActive = mode != .automatic
+        enterAutomatic()
+        generation += 1
+        lastRevertReason = nil
+        message = nil
+        lastChange = now()
+        // Never during the self-test: the helper would take it as a cancel.
+        guard !selfTestRunning, wasActive || state == .installed else { return }
+        enqueue { [self] in _ = try? await client.setAutomatic() }
+    }
+
+    /// "+10 min" would add time (the mode is below its 60-minute cap).
+    var canExtend: Bool {
+        guard mode != .automatic, let start = modeStart, let endsAt else { return false }
+        return endsAt < start.addingTimeInterval(Self.maxDuration)
+    }
+
+    /// Why this copy of the app may not install the helper, or nil.
+    var installBlocker: String? { HelperInstaller.locationProblem(executablePath: executablePath) }
+
+    /// Time left in the current mode; nil in Automatic.
+    func remaining(now: Date) -> TimeInterval? {
+        guard mode != .automatic, let endsAt else { return nil }
+        return max(0, endsAt.timeIntervalSince(now))
+    }
+
+    private func begin(_ newMode: Mode, at t: Date, until end: Date) {
+        mode = newMode
+        modeStart = t
+        endsAt = end
+        lastRevertReason = nil
+        message = nil
+        lastChange = t
+        generation += 1
+        updateHeartbeat()
+    }
+
+    private func enterAutomatic() {
+        mode = .automatic
+        endsAt = nil
+        modeStart = nil
+        updateHeartbeat()
+    }
+
+    private func sendManual(percent: Double) {
+        guard let end = endsAt else { return }
+        let gen = generation
+        enqueue { [self] in
+            let reply: String?
+            do {
+                reply = try await client.setManual(percent: percent, seconds: max(1, end.timeIntervalSince(now())))
+            } catch {
+                // One fresh connection, then give up; the helper reverts by itself without heartbeats.
+                client.reset()
+                do {
+                    reply = try await client.setManual(percent: percent, seconds: max(1, end.timeIntervalSince(now())))
+                } catch {
+                    guard gen == generation else { return }
+                    enterAutomatic()
+                    message = "The fan helper is not answering, so macOS keeps control of the fans."
+                    return
+                }
+            }
+            if let reply, gen == generation {
+                enterAutomatic()
+                message = reply
+            }
+        }
+    }
+
+    // MARK: Heartbeat and status
+
+    private func updateHeartbeat() {
+        let active = mode != .automatic
+        guard active != isHeartbeating else { return }
+        isHeartbeating = active
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        guard active, autoHeartbeat else { return }
+        heartbeatTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.heartbeatInterval)
+                guard !Task.isCancelled, let self else { return }
+                await self.pulse()
+            }
+        }
+    }
+
+    /// One heartbeat, then a status check, so a revert by the helper (time up, overheat, sleep)
+    /// shows up within a couple of seconds. Does nothing in Automatic.
+    func pulse() async {
+        guard mode != .automatic else { return }
+        client.heartbeat()
+        let gen = generation
+        enqueue { [self] in
+            guard gen == generation, mode != .automatic else { return }
+            do {
+                reconcile(try await client.status())
+            } catch {
+                await reconnect()
+            }
+        }
+        await settle()
+    }
+
+    /// Follows the helper: if it has gone back to automatic, so does the app, with its reason.
+    private func reconcile(_ s: FanHelperStatus) {
+        if s.needsUpdate { state = .needsUpdate }
+        guard mode != .automatic, s.mode == "automatic" || s.needsUpdate else { return }
+        let expired = endsAt.map { now() >= $0 } ?? false
+        let reason = s.lastRevert.flatMap(RevertReason.init(rawValue:)) ?? (expired ? .expired : nil)
+        enterAutomatic()
+        lastRevertReason = reason
+        lastChange = now()
+    }
+
+    /// The XPC connection dropped. While a mode is active: reconnect once and follow the
+    /// helper's status; if it cannot be reached, show Automatic (the helper, if alive, reverts
+    /// within 10 s without heartbeats; a restarted one reverts at startup).
+    private func connectionLost() {
+        guard mode != .automatic else { return }
+        enqueue { [self] in await reconnect() }
+    }
+
+    private func reconnect() async {
+        guard mode != .automatic else { return }
+        client.reset()
+        do {
+            reconcile(try await client.status())
+        } catch {
+            enterAutomatic()
+            lastChange = now()
+            message = "Lost contact with the fan helper. macOS controls the fans again."
+        }
+    }
+
+    /// The Mac is going to sleep. The helper reverts by itself; this only marks a running
+    /// self-test as interrupted, since the helper cancels it.
+    func systemWillSleep() {
+        if selfTestRunning { sleptDuringSelfTest = true }
+    }
+
+    // MARK: Install
+
+    /// Asks for the admin password, installs (or updates) the helper, then runs its self-test.
+    /// A Mac where no write method works ends up `.unsupported` with the helper removed again.
+    func install() async throws {
+        if let problem = HelperInstaller.locationProblem(executablePath: executablePath) {
+            message = problem
+            throw FanControlError.failed(problem)
+        }
+        guard !isBusy else { return }
+        isBusy = true
+        defer { isBusy = false }
+        message = nil
+        if mode != .automatic { setAutomatic() }
+        await settle()
+
+        do {
+            try await runner.run(shellScript: HelperInstaller.installScript(helperSource: embeddedHelperPath,
+                                                                            executablePath: executablePath))
+        } catch FanControlError.cancelled {
+            throw FanControlError.cancelled
+        } catch {
+            message = "Fan control could not be installed. \(error.localizedDescription)"
+            throw error
+        }
+        client.reset()
+        defaults.removeObject(forKey: Self.unsupportedKey)
+        state = .needsUpdate   // installed, not verified yet
+
+        var first: FanHelperStatus?
+        for _ in 0..<10 {
+            if let s = try? await client.status() { first = s; break }
+            await sleep(.milliseconds(500))
+        }
+        guard let before = first else { throw fail("The fan helper did not start.") }
+        guard !before.needsUpdate else { throw fail("The installed fan helper does not match this version of PowerScope.") }
+
+        selfTestRunning = true
+        sleptDuringSelfTest = false
+        let method: String?
+        do {
+            method = try await client.selfTest()
+        } catch {
+            selfTestRunning = false
+            throw fail(Self.interruptedMessage)
+        }
+        selfTestRunning = false
+        if method != nil {
+            state = .installed
+            return
+        }
+        // Nil also means "cancelled" (sleep, wake or SIGTERM during the run). Only call it
+        // unsupported when no method is stored and nothing reverted or slept meanwhile.
+        let after = try? await client.status()
+        if let after, after.writeMethod != nil {
+            state = .installed
+            return
+        }
+        guard let after, !after.needsUpdate, !sleptDuringSelfTest, after.lastRevert == before.lastRevert else {
+            throw fail(Self.interruptedMessage)
+        }
+        try? await runner.run(shellScript: HelperInstaller.uninstallScript())
+        client.reset()
+        defaults.set(true, forKey: Self.unsupportedKey)
+        state = .unsupported
+        message = Self.unsupportedMessage
+    }
+
+    private func fail(_ text: String) -> FanControlError {
+        message = text
+        return .failed(text)
+    }
+
+    /// Returns the fans to automatic, then asks for the admin password and removes the helper.
+    func uninstall() async throws {
+        guard !isBusy else { return }
+        isBusy = true
+        defer { isBusy = false }
+        enterAutomatic()
+        generation += 1
+        await settle()
+        _ = try? await client.setAutomatic()
+        do {
+            try await runner.run(shellScript: HelperInstaller.uninstallScript())
+        } catch FanControlError.cancelled {
+            throw FanControlError.cancelled
+        } catch {
+            message = "Fan control could not be removed. \(error.localizedDescription)"
+            throw error
+        }
+        client.reset()
+        defaults.removeObject(forKey: Self.unsupportedKey)
+        state = .notInstalled
+        message = nil
+        lastRevertReason = nil
+    }
+
+    // MARK: Copy
+
+    /// Completes "Returned to Automatic: …".
+    static func revertText(_ reason: RevertReason, unit: TemperatureUnit = .current) -> String {
+        switch reason {
+        case .expired: "time is up"
+        case .noHeartbeat: "PowerScope stopped responding"
+        case .sleep: "the Mac went to sleep"
+        case .overheat: "chip reached \(Format.temperature(FanSafety.overheatCelsius, digits: 0, unit: unit))"
+        case .terminated, .startup: "the helper restarted"
+        }
+    }
+
+    /// "52:10": minutes and seconds left, rounded up.
+    static func countdown(_ seconds: TimeInterval) -> String {
+        let s = Int(max(0, seconds).rounded(.up))
+        return "\(s / 60):" + (s % 60 < 10 ? "0" : "") + "\(s % 60)"
+    }
+}
+
+#if DEBUG
+/// Stands in for the helper in Debug builds (`-fanPreview YES`): answers like an installed,
+/// verified helper and writes nothing anywhere.
+final class PreviewFanHelper: FanHelperClient {
+    var onDisconnect: (() -> Void)?
+    private var current = FanHelperStatus(version: FanHelperProtocol.version, mode: "automatic", percent: nil,
+                                          until: nil, lastRevert: nil, writeMethod: "plain")
+
+    func setAutomatic() async throws -> String? { current.mode = "automatic"; return nil }
+    func setManual(percent: Double, seconds: Double) async throws -> String? {
+        current.mode = "manual"
+        current.percent = percent
+        current.until = Date().addingTimeInterval(seconds)
+        return nil
+    }
+    func status() async throws -> FanHelperStatus {
+        if current.mode == "manual", let until = current.until, until <= Date() {
+            current.mode = "automatic"
+            current.lastRevert = RevertReason.expired.rawValue
+        }
+        return current
+    }
+    func heartbeat() {}
+    func selfTest() async throws -> String? { "plain" }
+    func reset() {}
+}
+#endif

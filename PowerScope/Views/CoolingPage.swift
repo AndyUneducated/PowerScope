@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Temperatures and fans. Read-only; `controls` is where fan control goes inside the Fans card.
+/// Temperatures and fans; `controls` is where fan control goes inside the Fans card.
 struct CoolingPage<Controls: View>: View {
     @Environment(BatteryMonitor.self) private var monitor
     @Environment(AppNavigation.self) private var navigation
@@ -98,6 +98,172 @@ struct CoolingPage<Controls: View>: View {
     }
 }
 
-extension CoolingPage where Controls == EmptyView {
-    init() { self.init { EmptyView() } }
+extension CoolingPage where Controls == FanControls {
+    init() { self.init { FanControls() } }
+}
+
+/// The fan control part of the Fans card (mockup B): Automatic / Manual / Boost, or the button
+/// that installs the helper.
+struct FanControls: View {
+    @Environment(FanController.self) private var fans
+    @Environment(BatteryMonitor.self) private var monitor
+    @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
+    /// The slider's value, sent when the drag ends; remembered for the next Manual.
+    @AppStorage("fans.manualPercent") private var draft = 50.0
+
+    private enum Segment: Hashable { case automatic, manual, boost }
+
+    private var segment: Binding<Segment> {
+        Binding {
+            switch fans.mode {
+            case .automatic: .automatic
+            case .manual: .manual
+            case .boost: .boost
+            }
+        } set: { new in
+            switch new {
+            case .automatic: fans.setAutomatic()
+            case .manual: fans.setManual(percent: draft)
+            case .boost: fans.boost(minutes: 10)
+            }
+        }
+    }
+
+    private var overheat: String { Format.temperature(FanSafety.overheatCelsius, digits: 0, unit: temperatureUnit) }
+
+    var body: some View {
+        let thermal = monitor.thermal
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+            if fans.mode == .automatic, anotherAppIsControlling(thermal) {
+                Label("Another app is controlling the fans.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(Tone.attention.foreground)
+            }
+            switch fans.availability {
+            case .noFans:
+                EmptyView()
+            case .unsupported:
+                Label(FanController.unsupportedMessage, systemImage: "fan.slash").foregroundStyle(.secondary)
+            case .notInstalled, .needsUpdate:
+                setup
+            case .installed:
+                controls(thermal)
+            }
+            if fans.isBusy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Setting up fan control. Checking the fans takes about half a minute.")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.callout)
+            }
+            if let message = fans.message, message != FanController.unsupportedMessage {
+                Text(message).font(.callout).foregroundStyle(Tone.critical.foreground)
+            }
+        }
+        .onAppear { if case let .manual(p) = fans.mode { draft = p } }
+        .onChange(of: fans.mode) { _, mode in
+            if case let .manual(p) = mode { draft = p }
+        }
+    }
+
+    /// Fans in manual that PowerScope did not put there. The readings lag a write by up to a
+    /// second, so a change of PowerScope's own is given a few seconds to show.
+    private func anotherAppIsControlling(_ thermal: ThermalSnapshot) -> Bool {
+        guard thermal.fans.contains(where: \.isManual) else { return false }
+        return fans.lastChange.map { Date.now.timeIntervalSince($0) > 3 } ?? true
+    }
+
+    @ViewBuilder private var setup: some View {
+        let update = fans.availability == .needsUpdate
+        let blocker = fans.installBlocker
+        Text(update
+             ? "The fan helper needs to be updated before PowerScope can control the fans."
+             : "Fan control needs a small helper that runs as root. macOS asks for an administrator password once.")
+            .font(.callout).foregroundStyle(.secondary)
+        if let blocker {
+            Text(blocker).font(.callout)
+        }
+        Button(update ? "Update fan control…" : "Enable fan control…") {
+            Task { try? await fans.install() }
+        }
+        .disabled(fans.isBusy || blocker != nil)
+    }
+
+    @ViewBuilder private func controls(_ thermal: ThermalSnapshot) -> some View {
+        let noChip = thermal.chipTemperature == nil
+        VStack(alignment: .leading, spacing: 4) {
+            Picker("Fan mode", selection: segment) {
+                Text("Automatic").tag(Segment.automatic)
+                Text("Manual").tag(Segment.manual).disabled(noChip)
+                Text("Boost").tag(Segment.boost)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .disabled(fans.isBusy)
+            if noChip {
+                Text("Needs a chip temperature reading on this Mac")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+
+        switch fans.mode {
+        case .automatic:
+            if let reason = fans.lastRevertReason {
+                Label("Returned to Automatic: \(FanController.revertText(reason, unit: temperatureUnit))",
+                      systemImage: "arrow.uturn.backward.circle")
+                    .font(.callout)
+            }
+            HStack {
+                Button("Max for 10 min") { fans.boost(minutes: 10) }
+                Button("Max for 30 min") { fans.boost(minutes: 30) }
+            }
+        case .manual:
+            manualSlider(thermal)
+            banner { left in
+                "Manual for \(left) more. Returns to Automatic sooner if the chip passes \(overheat), on sleep, or if PowerScope quits."
+            } buttons: {
+                Button("Back to Automatic") { fans.setAutomatic() }
+            }
+        case .boost:
+            banner { left in
+                "Full speed for \(left) more, then back to Automatic."
+            } buttons: {
+                Button("+10 min") { fans.extend(minutes: 10) }.disabled(!fans.canExtend)
+                Button("Back to Automatic") { fans.setAutomatic() }
+            }
+        }
+    }
+
+    @ViewBuilder private func manualSlider(_ thermal: ThermalSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Text("Min").font(.caption).foregroundStyle(.secondary)
+                Slider(value: $draft, in: 0...100, step: 5) { editing in
+                    if !editing { fans.setManual(percent: draft) }
+                }
+                .frame(maxWidth: 320)
+                Text("Max").font(.caption).foregroundStyle(.secondary)
+                Text("\(Int(draft)) %").font(.callout.monospacedDigit()).frame(width: 48, alignment: .trailing)
+            }
+            let lowest = thermal.fans.map(\.min).min()
+            Text("Min is each fan's lowest running speed\(lowest.map { ", about \(Format.number($0, digits: 0)) rpm" } ?? ""), not off. Automatic can be quieter: macOS may stop idle fans.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// A countdown line with its buttons; redrawn every second.
+    private func banner(_ text: @escaping (String) -> String, @ViewBuilder buttons: () -> some View) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text(text(FanController.countdown(fans.remaining(now: context.date) ?? 0)))
+                    .font(.callout.monospacedDigit())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            buttons()
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor.opacity(0.1)))
+    }
 }

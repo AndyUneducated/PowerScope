@@ -1,0 +1,168 @@
+import Foundation
+
+/// Runs a shell script as root after the admin password prompt.
+protocol PrivilegedRunner: AnyObject {
+    /// Throws `FanControlError.cancelled` when the user cancels the password prompt.
+    func run(shellScript: String) async throws
+}
+
+enum FanControlError: LocalizedError, Equatable {
+    case cancelled
+    case failed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .cancelled: "Cancelled."
+        case let .failed(message): message
+        }
+    }
+}
+
+/// Builds the install and uninstall scripts for the root fan helper. Everything here is pure
+/// text so it can be tested without running anything privileged; `OsascriptRunner` runs it.
+nonisolated enum HelperInstaller {
+    static let wrongLocationMessage = "Move PowerScope to the Applications folder to enable fan control."
+
+    /// The helper trusts whichever executable sits at the path recorded at install, so that
+    /// path must be one an ordinary process of the user cannot simply drop a file into:
+    /// `/Applications`, not `~/Applications`, Downloads or an App Translocation copy.
+    /// Returns the message to show, or nil when the app may install the helper.
+    static func locationProblem(executablePath: String) -> String? {
+        let path = executablePath
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard path.hasPrefix("/Applications/"),
+              path.contains(".app/Contents/MacOS/"),
+              !components.contains(where: { $0 == ".." || $0 == "." }),
+              !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        else { return wrongLocationMessage }
+        return nil
+    }
+
+    /// Wraps `text` in single quotes for `/bin/sh`; an embedded `'` becomes `'\''`.
+    static func shellQuote(_ text: String) -> String {
+        "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+
+    /// An AppleScript string literal for `text`.
+    static func appleScriptString(_ text: String) -> String {
+        var out = "\""
+        for ch in text {
+            switch ch {
+            case "\\": out += #"\\"#
+            case "\"": out += #"\""#
+            case "\n": out += #"\n"#
+            case "\r": out += #"\r"#
+            case "\t": out += #"\t"#
+            default: out.append(ch)
+            }
+        }
+        return out + "\""
+    }
+
+    /// The one AppleScript statement that runs `shellScript` as root (one password prompt).
+    static func appleScript(_ shellScript: String) -> String {
+        "do shell script " + appleScriptString(shellScript) + " with administrator privileges"
+    }
+
+    /// Same content as `PowerScopeFanHelper/local.powerscope.fanhelper.plist` (a test checks it).
+    /// Generated rather than copied from the bundle, so nothing the user can edit in the app
+    /// bundle reaches `/Library/LaunchDaemons`.
+    static let launchDaemonPlist = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+    \t<key>Label</key>
+    \t<string>\(FanHelperProtocol.machServiceName)</string>
+    \t<key>Program</key>
+    \t<string>\(FanHelperProtocol.helperPath)</string>
+    \t<key>MachServices</key>
+    \t<dict>
+    \t\t<key>\(FanHelperProtocol.machServiceName)</key>
+    \t\t<true/>
+    \t</dict>
+    \t<key>RunAtLoad</key>
+    \t<true/>
+    \t<key>KeepAlive</key>
+    \t<true/>
+    </dict>
+    </plist>
+
+    """
+
+    private static var serviceTarget: String { "system/" + FanHelperProtocol.machServiceName }
+
+    /// Stops a loaded helper (it reverts the fans on SIGTERM) and waits until launchd has let go.
+    private static var stopService: String {
+        """
+        /bin/launchctl bootout \(serviceTarget) 2>/dev/null || true
+        for i in 1 2 3 4 5 6 7 8 9 10; do /bin/launchctl print \(serviceTarget) >/dev/null 2>&1 || break; /bin/sleep 0.5; done
+
+        """
+    }
+
+    /// Installs (or updates) the helper: binary, client-path file and launchd plist, all
+    /// root:wheel, then loads it. A stored self-test result is dropped so the new helper
+    /// starts unverified and the app runs the self-test again.
+    static func installScript(helperSource: String, executablePath: String) -> String {
+        let helper = shellQuote(FanHelperProtocol.helperPath)
+        let client = shellQuote(FanHelperProtocol.clientPathFile)
+        let plist = shellQuote(FanHelperProtocol.launchDaemonPath)
+        return "set -e\n"
+            + "umask 022\n"
+            + stopService
+            + "/bin/rm -f \(shellQuote(FanHelperProtocol.methodFile))\n"
+            + "/bin/mkdir -p /Library/PrivilegedHelperTools\n"
+            + "/usr/sbin/chown root:wheel /Library/PrivilegedHelperTools\n"
+            + "/bin/chmod 0755 /Library/PrivilegedHelperTools\n"
+            + "/usr/bin/install -o root -g wheel -m 0755 \(shellQuote(helperSource)) \(helper)\n"
+            + "/bin/rm -f \(client)\n"
+            + "/usr/bin/printf '%s\\n' \(shellQuote(executablePath)) > \(client)\n"
+            + "/usr/sbin/chown root:wheel \(client)\n"
+            + "/bin/chmod 0644 \(client)\n"
+            + "/bin/rm -f \(plist)\n"
+            + "/usr/bin/printf '%s' \(shellQuote(launchDaemonPlist)) > \(plist)\n"
+            + "/usr/sbin/chown root:wheel \(plist)\n"
+            + "/bin/chmod 0644 \(plist)\n"
+            + "/bin/launchctl bootstrap system \(plist)\n"
+    }
+
+    /// Unloads the helper (which reverts the fans) and removes every file it installed or wrote.
+    static func uninstallScript() -> String {
+        stopService
+            + "/bin/rm -f "
+            + [FanHelperProtocol.helperPath, FanHelperProtocol.launchDaemonPath,
+               FanHelperProtocol.clientPathFile, FanHelperProtocol.methodFile].map(shellQuote).joined(separator: " ")
+            + "\n"
+    }
+}
+
+/// Runs a script through `osascript … with administrator privileges`: macOS shows its own
+/// password prompt; PowerScope never sees the password.
+final class OsascriptRunner: PrivilegedRunner {
+    func run(shellScript: String) async throws {
+        let source = HelperInstaller.appleScript(shellScript)
+        let (status, stderr) = try await Self.osascript(source)
+        guard status != 0 else { return }
+        // -128: the user cancelled the password prompt.
+        if stderr.contains("-128") { throw FanControlError.cancelled }
+        let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        throw FanControlError.failed(detail.isEmpty ? "The installer failed (status \(status))." : detail)
+    }
+
+    nonisolated private static func osascript(_ source: String) async throws -> (Int32, String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", source]
+        let errPipe = Pipe()
+        process.standardError = errPipe
+        process.standardOutput = FileHandle.nullDevice
+        return try await withCheckedThrowingContinuation { continuation in
+            process.terminationHandler = { p in
+                let data = errPipe.fileHandleForReading.readDataToEndOfFile()
+                continuation.resume(returning: (p.terminationStatus, String(decoding: data, as: UTF8.self)))
+            }
+            do { try process.run() } catch { continuation.resume(throwing: error) }
+        }
+    }
+}

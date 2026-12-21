@@ -37,6 +37,10 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Fan control") {
+                FanControlSettingsRow()
+            }
+
             Section("Data") {
                 LabeledContent("History") {
                     Button("Clear History…", role: .destructive) { confirmingClear = true }
@@ -84,5 +88,57 @@ struct SettingsView: View {
                 : error.localizedDescription
         }
         launchAtLogin = LoginItem.isEnabled
+    }
+}
+
+/// Enable / Update / Remove for the root fan helper.
+private struct FanControlSettingsRow: View {
+    @Environment(FanController.self) private var fans
+
+    private var status: String {
+        switch fans.availability {
+        case .installed: "On"
+        case .notInstalled: "Off"
+        case .needsUpdate: "Needs update"
+        case .unsupported: "Not supported on this Mac"
+        case .noFans: "This Mac has no fans"
+        }
+    }
+
+    var body: some View {
+        LabeledContent("Fan control") {
+            HStack {
+                if fans.isBusy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(status).foregroundStyle(.secondary)
+                }
+                switch fans.availability {
+                case .notInstalled, .unsupported:
+                    Button("Enable…") { Task { try? await fans.install() } }
+                        .disabled(fans.isBusy || fans.installBlocker != nil)
+                case .needsUpdate:
+                    Button("Update…") { Task { try? await fans.install() } }
+                        .disabled(fans.isBusy || fans.installBlocker != nil)
+                    Button("Remove…") { Task { try? await fans.uninstall() } }
+                        .disabled(fans.isBusy)
+                case .installed:
+                    Button("Remove…") { Task { try? await fans.uninstall() } }
+                        .disabled(fans.isBusy)
+                case .noFans:
+                    EmptyView()
+                }
+            }
+        }
+        if fans.availability != .noFans {
+            Text("Lets PowerScope set the fan speed from the Cooling page. Installs a small helper that runs as root; macOS asks for an administrator password. Control always returns to macOS after at most an hour, on sleep, when the chip gets too hot, or if PowerScope quits.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let blocker = fans.installBlocker, fans.availability != .installed, fans.availability != .noFans {
+            Text(blocker).font(.caption)
+        }
+        if let message = fans.message {
+            Text(message).font(.caption).foregroundStyle(Tone.critical.foreground)
+        }
     }
 }
