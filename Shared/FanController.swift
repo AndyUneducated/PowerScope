@@ -26,6 +26,9 @@ final class FanController {
     private(set) var writeMethod: String?
     /// The last return to automatic failed or could not be confirmed; `tick` retries it.
     private(set) var needsRevert = false
+    /// Consecutive failed retries from `tick`, and when the last one ran.
+    private var failedRetries = 0
+    private var lastRetry: Date?
     /// Most fans `setManual` has ever written, so a revert covers them even if `FNum` misreads.
     private var lastWrittenCount = 0
     /// `Ftst` was set to 1 by this process and not yet cleared.
@@ -56,17 +59,31 @@ final class FanController {
         if seenManual { record(.startup) }
     }
 
-    /// Called once per second. In manual, applies the safety rules. Otherwise (and not during a
-    /// self-test) retries a failed revert and returns any fan found in manual, or unreadable, to
-    /// automatic.
+    /// Called once per second. In manual, applies the safety rules. In automatic it writes
+    /// nothing, except to finish PowerScope's own revert that has not yet been confirmed
+    /// (`needsRevert`): every tick for the first `fastRetries` failures, then every
+    /// `slowRetryInterval` seconds, without ever giving up. A fan another app puts in manual is
+    /// left alone.
     func tick() {
         if case .manual = safety.request {
             if let reason = safety.tick(now: now(), chipTemperature: chipTemperature()) { revert(reason) }
             return
         }
-        guard !selfTestRunning else { return }
-        if needsRevert || anyFanManualOrUnreadable() { writeAutomatic() }
+        guard needsRevert, !selfTestRunning else { return }
+        let time = now()
+        if failedRetries >= Self.fastRetries, let lastRetry,
+           time.timeIntervalSince(lastRetry) < Self.slowRetryInterval { return }
+        lastRetry = time
+        if writeAutomatic() != nil {
+            failedRetries += 1
+            if failedRetries == Self.fastRetries {
+                fanHelperLog.fault("revert still unconfirmed after \(Self.fastRetries) retries; retrying every \(Int(Self.slowRetryInterval)) s")
+            }
+        }
     }
+
+    static let fastRetries = 60
+    static let slowRetryInterval: TimeInterval = 10
 
     func willSleep() {
         cancelSelfTest()
@@ -146,6 +163,8 @@ final class FanController {
             return "Could not set the fans: \(error)"
         }
         needsRevert = false
+        failedRetries = 0
+        lastRetry = nil
         lastRevert = nil
         return nil
     }
@@ -289,20 +308,14 @@ final class FanController {
         guard !failures.isEmpty else {
             if needsRevert { fanHelperLog.notice("fans confirmed automatic after a failed revert") }
             needsRevert = false
+            failedRetries = 0
+            lastRetry = nil
             return nil
         }
         let message = failures.joined(separator: "; ")
         if !needsRevert { fanHelperLog.fault("restoring automatic failed, will retry: \(message, privacy: .public)") }
         needsRevert = true
         return "Could not return the fans to automatic: \(message)"
-    }
-
-    /// Some fan (or `Ftst`) does not read 0, or cannot be read.
-    private func anyFanManualOrUnreadable() -> Bool {
-        guard let fnum = readFanCount() else { return true }
-        let count = max(fnum, lastWrittenCount)
-        if (0 ..< count).contains(where: { writer.read("F\($0)md") != 0 }) { return true }
-        return writer.exists("Ftst") && writer.read("Ftst") != 0
     }
 
     /// Some fan (or `Ftst`) definitely reads non-zero.

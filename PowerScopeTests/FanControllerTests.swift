@@ -155,12 +155,49 @@ struct FanControllerTests {
         #expect(d.status().lastRevert == RevertReason.startup.rawValue)
     }
 
-    @Test func tickInAutomaticRevertsAFanFoundInManual() {
+    @Test func automaticLeavesAnotherAppsManualFanAlone() {
         let smc = FakeFanSMC()
         let c = make(smc)
+        #expect(!c.needsRevert)
         smc.values["F1md"] = 1
+        for _ in 0 ..< 5 { c.tick() }
+        #expect(smc.writes.isEmpty)
+        #expect(smc.modes() == [0, 1])
+
+        // An unreadable key alone is no reason to write either.
+        smc.unreadable = ["F0md", "FNum"]
         c.tick()
+        #expect(smc.writes.isEmpty)
+    }
+
+    @Test func retryBacksOffAfterSixtyFailedTicks() {
+        let smc = FakeFanSMC()
+        let clock = Clock(t0)
+        let c = make(smc, clock: clock)
+        #expect(c.setManual(percent: 50, seconds: 600) == nil)
+        smc.failWrites = true
+        #expect(c.setAutomatic() != nil)
+
+        var second = 0.0
+        func tick() -> Bool {
+            second += 1
+            clock.now = t0.addingTimeInterval(second)
+            let before = smc.writes.count
+            c.tick()
+            return smc.writes.count > before
+        }
+        for _ in 0 ..< 60 { #expect(tick()) }   // every second for the first 60 failures
+        #expect(c.needsRevert)
+        // Then at most every 10 s: the last retry was at second 60.
+        for _ in 61 ... 69 { #expect(!tick()) }
+        #expect(tick())                          // second 70
+        for _ in 71 ... 79 { #expect(!tick()) }
+
+        smc.failWrites = false
+        #expect(tick())                          // second 80: retried and verified
+        #expect(!c.needsRevert)
         #expect(smc.modes() == [0, 0])
+        #expect(!tick())                         // nothing left to do
     }
 
     @Test func belowFullSpeedNeedsAChipReading() {
