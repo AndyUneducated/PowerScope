@@ -83,7 +83,7 @@ rootPowerPort = IORegisterForSystemPower(nil, &powerNotifyPort, powerCallback, &
 if rootPowerPort != 0, let powerNotifyPort {
     IONotificationPortSetDispatchQueue(powerNotifyPort, .main)
 } else {
-    log.error("IORegisterForSystemPower failed; sleep will not revert the fans until wake/heartbeat")
+    fanHelperLog.error("IORegisterForSystemPower failed; sleep will not revert the fans until wake/heartbeat")
 }
 
 // MARK: - Termination
@@ -118,5 +118,5 @@ let listener = NSXPCListener(machServiceName: FanHelperProtocol.machServiceName)
 listener.delegate = listenerDelegate
 listener.resume()
 
-log.notice("fan helper \(FanHelperProtocol.version) started")
+fanHelperLog.notice("fan helper \(FanHelperProtocol.version) started")
 dispatchMain()

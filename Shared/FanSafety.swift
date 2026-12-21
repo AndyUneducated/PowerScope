@@ -25,6 +25,8 @@ nonisolated struct FanSafety {
     var lastHeartbeat: Date
     /// Start of the current run of readings at or above `overheatCelsius`.
     var hotSince: Date?
+    /// Start of the current run of missing chip readings (treated as unsafe below 100 %).
+    var blindSince: Date?
 
     init(now: Date) {
         lastHeartbeat = now
@@ -42,31 +44,41 @@ nonisolated struct FanSafety {
         }
         lastHeartbeat = now
         hotSince = nil
+        blindSince = nil
     }
 
     mutating func heartbeat(now: Date) {
         lastHeartbeat = now
     }
 
-    /// Called once per second. Returns a reason when the fans must go back to automatic; the
+    /// Called once per second. A nil `chipTemperature` (unreadable, or a model without a sensor
+    /// table) for `overheatHold` seconds below 100 % also reverts with `.overheat`. Returns a reason when the fans must go back to automatic; the
     /// request is then already `.automatic`. Never returns a reason in `.automatic`.
     mutating func tick(now: Date, chipTemperature: Double?) -> RevertReason? {
         guard case let .manual(percent, until) = request else {
             hotSince = nil
+            blindSince = nil
             return nil
         }
         if now >= until { return revert(.expired) }
         if now.timeIntervalSince(lastHeartbeat) > Self.heartbeatTimeout { return revert(.noHeartbeat) }
 
         // Full speed is already the most cooling a manual setting can give; only a slower
-        // setting hands back to macOS when the chip stays hot.
-        if percent < 100, let t = chipTemperature, t >= Self.overheatCelsius {
-            let since = hotSince ?? now
-            hotSince = since
-            if now.timeIntervalSince(since) >= Self.overheatHold { return revert(.overheat) }
-        } else {
+        // setting hands back to macOS when the chip stays hot, or cannot be seen at all.
+        guard percent < 100 else {
             hotSince = nil
+            blindSince = nil
+            return nil
         }
+        if let t = chipTemperature {
+            blindSince = nil
+            hotSince = t >= Self.overheatCelsius ? (hotSince ?? now) : nil
+        } else {
+            // A missing reading neither clears nor starts the hot run; it starts its own.
+            blindSince = blindSince ?? now
+            if let blindSince, now.timeIntervalSince(blindSince) >= Self.overheatHold { return revert(.overheat) }
+        }
+        if let hotSince, now.timeIntervalSince(hotSince) >= Self.overheatHold { return revert(.overheat) }
         return nil
     }
 
@@ -79,6 +91,7 @@ nonisolated struct FanSafety {
     private mutating func revert(_ reason: RevertReason) -> RevertReason {
         request = .automatic
         hotSince = nil
+        blindSince = nil
         return reason
     }
 

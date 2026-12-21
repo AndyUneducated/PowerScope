@@ -73,12 +73,33 @@ struct FanSafetyTests {
         #expect(s.request != .automatic)
     }
 
-    @Test func missingTemperatureDoesNotTripOrHoldTheTimer() {
+    @Test func missingTemperatureKeepsOverheatTimer() {
         var s = manual(20)
         #expect(run(&s, from: 0, to: 5, temperature: 96) == nil)
         #expect(run(&s, from: 6, to: 6, temperature: nil) == nil)
-        #expect(s.hotSince == nil)
-        #expect(run(&s, from: 7, to: 15, temperature: 96) == nil)
+        #expect(s.hotSince == t0)
+        #expect(run(&s, from: 7, to: 9, temperature: 96) == nil)
+        #expect(run(&s, from: 10, to: 10, temperature: 96) == .overheat)
+    }
+
+    @Test func blindForTenSecondsReverts() {
+        var s = manual(20)
+        #expect(run(&s, from: 0, to: 9, temperature: nil) == nil)
+        #expect(run(&s, from: 10, to: 10, temperature: nil) == .overheat)
+        #expect(s.request == .automatic)
+    }
+
+    @Test func readingResetsBlindTimer() {
+        var s = manual(20)
+        #expect(run(&s, from: 0, to: 8, temperature: nil) == nil)
+        #expect(run(&s, from: 9, to: 9, temperature: 50) == nil)
+        #expect(run(&s, from: 10, to: 18, temperature: nil) == nil)
+        #expect(s.request != .automatic)
+    }
+
+    @Test func blindIgnoredAtFullSpeed() {
+        var s = manual(100)
+        #expect(run(&s, from: 0, to: 60, temperature: nil) == nil)
     }
 
     @Test func sleepReverts() {

@@ -18,15 +18,15 @@ nonisolated enum PeerValidator {
 
     static func isAllowed(_ connection: NSXPCConnection) -> Bool {
         guard let allowed = allowedClientPath() else {
-            log.error("rejecting peer: no valid client path file")
+            fanHelperLog.error("rejecting peer: no valid client path file")
             return false
         }
         guard let path = executablePath(of: connection) else {
-            log.error("rejecting peer pid \(connection.processIdentifier): code could not be identified or is invalid")
+            fanHelperLog.error("rejecting peer pid \(connection.processIdentifier): code could not be identified or is invalid")
             return false
         }
         guard path == allowed else {
-            log.error("rejecting peer \(path, privacy: .public): not \(allowed, privacy: .public)")
+            fanHelperLog.error("rejecting peer \(path, privacy: .public): not \(allowed, privacy: .public)")
             return false
         }
         return true

@@ -7,7 +7,7 @@ import IOKit
 /// selector 2. A write (command 6) always uses the key's own size and is refused unless the key's
 /// type (from command 9) is the one expected: `F<n>md` and `Ftst` must be `ui8 `/1 and `F<n>Tg`
 /// must be `flt `/4 (little-endian Float32 on Apple Silicon).
-final class SMCWriter {
+final class SMCWriter: FanSMCWriting {
     struct KeyInfo: Equatable {
         let size: UInt32
         let type: String
@@ -77,8 +77,6 @@ final class SMCWriter {
         let bytes = Array(out[Offset.bytes ..< Offset.bytes + Int(min(info.size, 32))])
         return SMC.decode(bytes, type: info.type)
     }
-
-    var fanCount: Int { max(Int(read("FNum") ?? 0), 0) }
 
     // MARK: Writing
 
