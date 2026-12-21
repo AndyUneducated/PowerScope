@@ -92,4 +92,38 @@ struct ThermalTests {
         #expect(s.fans.allSatisfy { !$0.isManual })
         #expect(s.fanPercent == 50)
     }
+
+    /// An SMC that is unavailable on the first read must not leave the reader empty for good.
+    @Test func failedDiscoveryIsRetried() throws {
+        let smc = FakeSMC()
+        let reader = ThermalReader(smc: smc, model: known)
+
+        let first = reader.read(includeSensors: false)
+        #expect(first.chipTemperature == nil)
+        #expect(first.fans.isEmpty)
+
+        smc.available = true
+        let second = reader.read(includeSensors: false)
+        #expect(second.chipTemperature == 80)
+        #expect(second.batteryTemperatures == [31.5])
+        #expect(try #require(second.fans.first).actual == 3000)
+    }
+}
+
+/// Answers nothing until `available` is set, like an SMC that could not be opened yet.
+private final class FakeSMC: SMCSource {
+    var available = false
+    private let values: [String: Double] = [
+        "Tp00": 80, "TB0T": 31.5, "FNum": 1,
+        "F0Ac": 3000, "F0Tg": 3000, "F0Mn": 1350, "F0Mx": 5349, "F0md": 0,
+    ]
+
+    func allKeys() -> [String] { available ? values.keys.sorted() : [] }
+
+    func rawValue(_ key: String) -> (type: String, bytes: [UInt8])? {
+        guard available, values[key] != nil else { return nil }
+        return (key == "FNum" || key.hasSuffix("md") ? "ui8 " : "flt ", [])
+    }
+
+    func value(_ key: String) -> Double? { available ? values[key] : nil }
 }

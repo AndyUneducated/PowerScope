@@ -4,18 +4,19 @@ import Foundation
 ///
 /// The first `read` enumerates the SMC's key names once and keeps the float `T*` keys; later
 /// reads fetch only the classified CPU/GPU/battery keys (or every temperature key when the model
-/// is unknown or the caller wants the full sensor list).
+/// is unknown or the caller wants the full sensor list). Discovery is retried on later reads
+/// until it succeeds, so an SMC that was unavailable at launch does not leave it empty for good.
 final class ThermalReader {
     /// Readings outside this range are dead or placeholder sensors.
     nonisolated static let validRange = 1.0 ... 130.0
 
-    private let smc: SMC
+    private let smc: SMCSource
     private let model: String
     private var temperatureKeys: [String]?
     private var chipKeys: [String] = []
-    private var fanCount = 0
+    private var fanCount: Int?
 
-    init(smc: SMC = .shared, model: String = ThermalReader.hardwareModel()) {
+    init(smc: SMCSource = SMC.shared, model: String = ThermalReader.hardwareModel()) {
         self.smc = smc
         self.model = model
     }
@@ -27,6 +28,7 @@ final class ThermalReader {
         for key in keys { values[key] = smc.value(key) }
 
         var fanValues: [String: Double] = [:]
+        let fanCount = fanCount ?? 0
         for index in 0 ..< fanCount {
             for suffix in ["Ac", "Tg", "Mn", "Mx", "md"] {
                 let key = "F\(index)\(suffix)"
@@ -39,13 +41,19 @@ final class ThermalReader {
         return snapshot
     }
 
+    /// Caches the key list and fan count only once each has been read successfully.
     private func discoverKeys() -> [String] {
-        if let temperatureKeys { return temperatureKeys }
-        let keys = smc.allKeys().filter { $0.hasPrefix("T") && smc.rawValue($0)?.type == "flt " }
-        temperatureKeys = keys
-        chipKeys = keys.filter { SensorTable.kind(of: $0, model: model) != .other }
-        fanCount = Int(smc.value("FNum") ?? 0)
-        return keys
+        if temperatureKeys == nil {
+            let keys = smc.allKeys().filter { $0.hasPrefix("T") && smc.rawValue($0)?.type == "flt " }
+            if !keys.isEmpty {
+                temperatureKeys = keys
+                chipKeys = keys.filter { SensorTable.kind(of: $0, model: model) != .other }
+            }
+        }
+        if fanCount == nil, let count = smc.value("FNum") {
+            fanCount = Int(count)
+        }
+        return temperatureKeys ?? []
     }
 
     nonisolated static func classify(_ values: [String: Double], model: String,
@@ -97,3 +105,12 @@ final class ThermalReader {
         return String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
     }
 }
+
+/// The SMC calls `ThermalReader` makes; a seam so tests can simulate an SMC that fails at first.
+protocol SMCSource: AnyObject {
+    func allKeys() -> [String]
+    func rawValue(_ key: String) -> (type: String, bytes: [UInt8])?
+    func value(_ key: String) -> Double?
+}
+
+extension SMC: SMCSource {}

@@ -75,11 +75,12 @@ final class SMC {
     }
 
     /// Names of every key, enumerated once and cached. Reads names only, never values.
+    /// A failed enumeration (no `#KEY`, or no names) is not cached, so a later call retries.
     func allKeys() -> [String] {
         if let cachedKeys { return cachedKeys }
-        let count = keyCount() ?? 0
+        guard let count = keyCount() else { return [] }
         let keys = (0 ..< count).compactMap { key(at: $0) }
-        cachedKeys = keys
+        if !keys.isEmpty { cachedKeys = keys }
         return keys
     }
 
