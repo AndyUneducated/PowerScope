@@ -1,0 +1,58 @@
+import Foundation
+
+/// Names and paths shared by the app and the root fan helper.
+nonisolated enum FanHelperProtocol {
+    /// Bump whenever the XPC interface or the helper's behaviour changes; the app offers to
+    /// update an installed helper whose `status().version` differs.
+    static let version = 1
+
+    static let machServiceName = "local.powerscope.fanhelper"
+    static let helperPath = "/Library/PrivilegedHelperTools/local.powerscope.fanhelper"
+    static let launchDaemonPath = "/Library/LaunchDaemons/local.powerscope.fanhelper.plist"
+    /// Written at install: the absolute path of the PowerScope executable allowed to connect.
+    static let clientPathFile = "/Library/PrivilegedHelperTools/local.powerscope.fanhelper.client"
+    /// Written by the helper: the write method the self-test found ("plain" or "ftst").
+    static let methodFile = "/Library/PrivilegedHelperTools/local.powerscope.fanhelper.method"
+    /// Where the helper sits inside the app bundle.
+    static let embeddedHelperSubpath = "Contents/Library/LaunchServices/local.powerscope.fanhelper"
+
+    /// The app sends a heartbeat at least this often while a manual request is active.
+    static let heartbeatInterval: TimeInterval = 3
+}
+
+/// The helper's XPC interface. Replies carry an error message, or nil on success.
+@objc nonisolated protocol FanHelperXPC {
+    func setAutomatic(reply: @escaping @Sendable (String?) -> Void)
+    /// `percent` 0–100 of each fan's own range, applied to all fans, for `seconds` (≤ 1 h).
+    func setManual(percent: Double, seconds: Double, reply: @escaping @Sendable (String?) -> Void)
+    /// JSON-encoded `FanHelperStatus` (see `FanHelperStatus.decode`).
+    func status(reply: @escaping @Sendable (Data) -> Void)
+    func heartbeat()
+    /// Tries the plain method, then the `Ftst` method (only if the key exists); returns the name
+    /// of the first that moved fan 0 ("plain" or "ftst"), or nil. Always ends in automatic.
+    /// Takes up to ~30 s.
+    func selfTest(reply: @escaping @Sendable (String?) -> Void)
+}
+
+nonisolated struct FanHelperStatus: Codable, Equatable, Sendable {
+    var version: Int
+    /// "automatic" or "manual".
+    var mode: String
+    var percent: Double?
+    var until: Date?
+    /// `RevertReason` raw value of the last automatic return, if any.
+    var lastRevert: String?
+    /// "plain", "ftst", or nil before a self-test has passed.
+    var writeMethod: String?
+
+    /// The installed helper speaks a different protocol version than this app embeds.
+    var needsUpdate: Bool { version != FanHelperProtocol.version }
+
+    func encoded() -> Data {
+        (try? JSONEncoder().encode(self)) ?? Data()
+    }
+
+    static func decode(_ data: Data) throws -> FanHelperStatus {
+        try JSONDecoder().decode(FanHelperStatus.self, from: data)
+    }
+}

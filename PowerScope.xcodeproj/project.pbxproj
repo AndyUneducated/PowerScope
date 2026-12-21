@@ -6,9 +6,28 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		AA000000000000000000002A /* local.powerscope.fanhelper in Embed Fan Helper */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000020 /* local.powerscope.fanhelper */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		AA0000000000000000000029 /* Embed Fan Helper */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/LaunchServices;
+			dstSubfolderSpec = 1;
+			files = (
+				AA000000000000000000002A /* local.powerscope.fanhelper in Embed Fan Helper */,
+			);
+			name = "Embed Fan Helper";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
 		AA0000000000000000000001 /* PowerScope.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PowerScope.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000010 /* PowerScopeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PowerScopeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000000020 /* local.powerscope.fanhelper */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = local.powerscope.fanhelper; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXContainerItemProxy section */
@@ -19,7 +38,24 @@
 			remoteGlobalIDString = AA0000000000000000000006;
 			remoteInfo = PowerScope;
 		};
+		AA000000000000000000002C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA000000000000000000000A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA0000000000000000000023;
+			remoteInfo = PowerScopeFanHelper;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		AA000000000000000000002D /* Exceptions for "PowerScopeFanHelper" folder in "PowerScopeFanHelper" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				local.powerscope.fanhelper.plist,
+			);
+			target = AA0000000000000000000023 /* PowerScopeFanHelper */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		AA0000000000000000000002 /* PowerScope */ = {
@@ -30,6 +66,19 @@
 		AA0000000000000000000011 /* PowerScopeTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = PowerScopeTests;
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000021 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		AA0000000000000000000022 /* PowerScopeFanHelper */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				AA000000000000000000002D /* Exceptions for "PowerScopeFanHelper" folder in "PowerScopeFanHelper" target */,
+			);
+			path = PowerScopeFanHelper;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -49,6 +98,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000000025 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -56,6 +112,8 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000002 /* PowerScope */,
+				AA0000000000000000000021 /* Shared */,
+				AA0000000000000000000022 /* PowerScopeFanHelper */,
 				AA0000000000000000000011 /* PowerScopeTests */,
 				AA0000000000000000000005 /* Products */,
 			);
@@ -66,6 +124,7 @@
 			children = (
 				AA0000000000000000000001 /* PowerScope.app */,
 				AA0000000000000000000010 /* PowerScopeTests.xctest */,
+				AA0000000000000000000020 /* local.powerscope.fanhelper */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -80,13 +139,16 @@
 				AA0000000000000000000008 /* Sources */,
 				AA0000000000000000000003 /* Frameworks */,
 				AA0000000000000000000009 /* Resources */,
+				AA0000000000000000000029 /* Embed Fan Helper */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				AA000000000000000000002B /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AA0000000000000000000002 /* PowerScope */,
+				AA0000000000000000000021 /* Shared */,
 			);
 			name = PowerScope;
 			packageProductDependencies = (
@@ -118,6 +180,28 @@
 			productReference = AA0000000000000000000010 /* PowerScopeTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		AA0000000000000000000023 /* PowerScopeFanHelper */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000026 /* Build configuration list for PBXNativeTarget "PowerScopeFanHelper" */;
+			buildPhases = (
+				AA0000000000000000000024 /* Sources */,
+				AA0000000000000000000025 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				AA0000000000000000000022 /* PowerScopeFanHelper */,
+				AA0000000000000000000021 /* Shared */,
+			);
+			name = PowerScopeFanHelper;
+			packageProductDependencies = (
+			);
+			productName = PowerScopeFanHelper;
+			productReference = AA0000000000000000000020 /* local.powerscope.fanhelper */;
+			productType = "com.apple.product-type.tool";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -134,6 +218,9 @@
 					AA0000000000000000000012 = {
 						CreatedOnToolsVersion = 27.2;
 						TestTargetID = AA0000000000000000000006;
+					};
+					AA0000000000000000000023 = {
+						CreatedOnToolsVersion = 27.3;
 					};
 				};
 			};
@@ -153,6 +240,7 @@
 			targets = (
 				AA0000000000000000000006 /* PowerScope */,
 				AA0000000000000000000012 /* PowerScopeTests */,
+				AA0000000000000000000023 /* PowerScopeFanHelper */,
 			);
 		};
 /* End PBXProject section */
@@ -189,6 +277,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000000024 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -196,6 +291,11 @@
 			isa = PBXTargetDependency;
 			target = AA0000000000000000000006 /* PowerScope */;
 			targetProxy = AA0000000000000000000018 /* PBXContainerItemProxy */;
+		};
+		AA000000000000000000002B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA0000000000000000000023 /* PowerScopeFanHelper */;
+			targetProxy = AA000000000000000000002C /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -349,6 +449,48 @@
 			};
 			name = Release;
 		};
+		AA0000000000000000000027 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = local.powerscope.fanhelper;
+				PRODUCT_NAME = local.powerscope.fanhelper;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		AA0000000000000000000028 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.5.1;
+				PRODUCT_BUNDLE_IDENTIFIER = local.powerscope.fanhelper;
+				PRODUCT_NAME = local.powerscope.fanhelper;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -375,6 +517,15 @@
 			buildConfigurations = (
 				AA0000000000000000000019 /* Debug */,
 				AA000000000000000000001A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0000000000000000000026 /* Build configuration list for PBXNativeTarget "PowerScopeFanHelper" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000000000000000000027 /* Debug */,
+				AA0000000000000000000028 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

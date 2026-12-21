@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.powerscope.fanhelper</string>
+	<key>Program</key>
+	<string>/Library/PrivilegedHelperTools/local.powerscope.fanhelper</string>
+	<key>MachServices</key>
+	<dict>
+		<key>local.powerscope.fanhelper</key>
+		<true/>
+	</dict>
+	<!-- Always running: the startup check returns any fan left in manual to automatic
+	     after a crash or a reboot, and launchd restarts the helper if it exits. -->
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+</dict>
+</plist>
