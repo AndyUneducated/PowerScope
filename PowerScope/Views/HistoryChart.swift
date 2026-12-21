@@ -45,7 +45,7 @@ enum HistoryMetric: String, CaseIterable, Identifiable {
         case .voltage: "Battery Voltage"
         case .inputVoltage: "Input Voltage"
         case .percent: "Charge"
-        case .temperature: "Temperature"
+        case .temperature: "Battery Temperature"
         }
     }
 

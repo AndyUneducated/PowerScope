@@ -39,7 +39,7 @@ struct MenuBarPanel: View {
                 }
                 GridRow {
                     stat("System load", Format.number(s.systemLoadW, digits: 1, unit: "W"))
-                    stat("Temperature", Format.temperature(s.temperature, unit: temperatureUnit))
+                    stat("Battery temperature", Format.temperature(s.temperature, unit: temperatureUnit))
                 }
                 GridRow {
                     stat("Health", Format.percent(s.healthPercent))

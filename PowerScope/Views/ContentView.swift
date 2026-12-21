@@ -144,7 +144,7 @@ struct OverviewPage: View {
     }
 
     private func temperatureCaption(_ s: BatterySnapshot) -> String {
-        guard let life = s.lifetime, let lo = life.minTemperature, let hi = life.maxTemperature else { return "Battery" }
+        guard let life = s.lifetime, let lo = life.minTemperature, let hi = life.maxTemperature else { return "Current" }
         return "Lifetime \(Format.number(temperatureUnit.convert(Double(lo)), digits: 0))–\(Format.temperature(Double(hi), digits: 0, unit: temperatureUnit))"
     }
 
@@ -190,7 +190,7 @@ struct OverviewPage: View {
                                       "Status: \(s.healthStatusText)"].compactMap { $0 }.joined(separator: " · "),
                             progress: (s.healthPercent ?? 0) / 100,
                             tone: worst(ReadingLevel.health(s.healthPercent), .cycles(s.cycleCount, design: s.designCycleCount)).tone)
-                SummaryCard(title: "Temperature", symbol: "thermometer.medium",
+                SummaryCard(title: "Battery temperature", symbol: "thermometer.medium",
                             value: Format.number(s.temperature.map(temperatureUnit.convert), digits: 1), unit: temperatureUnit.symbol,
                             caption: temperatureCaption(s),
                             // 0–50 °C scale; amber from 40 °C, red from 45 °C.
@@ -313,7 +313,7 @@ struct BatteryPage: View {
             }
 
             HStack(alignment: .top, spacing: 16) {
-                Card(title: "Temperature", symbol: "thermometer.medium") {
+                Card(title: "Battery temperature", symbol: "thermometer.medium") {
                     VStack(spacing: 0) {
                         InfoRow(label: "Current", value: Format.temperature(s.temperature, digits: 2, unit: temperatureUnit))
                         InfoRow(label: "Virtual", value: Format.temperature(s.virtualTemperature, digits: 2, unit: temperatureUnit))

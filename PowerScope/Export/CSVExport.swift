@@ -11,7 +11,7 @@ enum CSVExport {
             "battery_current_a", "battery_power_w", "input_power_w", "system_load_w",
             "input_voltage_v", "input_voltage_min_v", "input_voltage_max_v",
             "negotiated_voltage_v", "negotiated_current_a",
-            "temperature_c", "charging", "external_power",
+            "battery_temperature_c", "charging", "external_power",
         ]
         let rows = points.map { p in
             [

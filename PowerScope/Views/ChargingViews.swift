@@ -126,7 +126,7 @@ struct NowCard: View {
             items.append("System load \(Format.number(s.systemLoadW, digits: 1, unit: "W"))")
         }
         if let loss = s.adapterLossW, loss > 0.05 { items.append("Conversion loss \(Format.number(loss, digits: 1, unit: "W"))") }
-        if let t = s.temperature { items.append("Temperature \(Format.temperature(t, unit: temperatureUnit))") }
+        if let t = s.temperature { items.append("Battery temperature \(Format.temperature(t, unit: temperatureUnit))") }
         return HStack(spacing: 18) {
             ForEach(items, id: \.self) { Text($0) }
             Spacer(minLength: 0)

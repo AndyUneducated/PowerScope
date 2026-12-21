@@ -25,12 +25,12 @@
 
 ### 🧭 Overview
 - 🔋 **At a glance**: a two-ring gauge (charge level outside, charging speed inside), the state, time to full or time remaining, and a power budget bar with a legend: ● Mac ● Battery ○ Spare
-- 🗂️ **Three grouped cards** instead of eight tiles: charge (mAh), health (with cycles) and temperature (with its lifetime range); electrical details live on the Charging page
+- 🗂️ **Three grouped cards** instead of eight tiles: charge (mAh), health (with cycles) and battery temperature (with its lifetime range); electrical details live on the Charging page
 
 ### 🔋 Battery
 - 💚 **Health**: full charge ÷ design capacity, plus nominal health and Apple's 80 % service threshold
 - 🔁 **Cycles**: cycle count against the rated cycle life
-- 🌡️ **Temperature**: current, virtual and lifetime min / max / average
+- 🌡️ **Battery temperature**: current, virtual and lifetime min / max / average
 - 🧱 **Cells**: per cell-group voltage and Qmax, with the voltage spread between groups
 - 🏷️ **Identity**: serial, gauge chip, cell vendor, manufacture code, chemistry ID, gauge firmware
 
@@ -49,7 +49,7 @@
 ### 📈 History
 - ⏱️ Readings every **1 s**, stored per **5 s window** with average, minimum and maximum
 - 🗓️ Kept for **7 days** in SwiftData, together with the PD event log
-- 📊 Charts for power, current, battery voltage, input voltage (with the negotiated contract), charge and temperature
+- 📊 Charts for power, current, battery voltage, input voltage (with the negotiated contract), charge and battery temperature
 - 🕳️ Periods when the app was not running show as gaps, not as straight lines
 - 📤 **CSV export** of the full history and the PD event log (File ▸ Export, or the History page)
 
@@ -318,5 +318,5 @@ docs/screenshots/                Screenshots used in this README
 ## ⚠️ Limitations
 - 🔌 The registry does not say whether the source is on USB-C or MagSafe 3, so the type reads "USB PD"
 - 📏 Without a measured VBUS, the true adapter output voltage needs an external USB-C meter to verify
-- 🌡️ The temperature unit applies to what the app shows; CSV exports stay in °C (`temperature_c`)
+- 🌡️ The temperature unit applies to what the app shows; CSV exports stay in °C (`battery_temperature_c`)
 - 🍎 Relies on undocumented IOKit keys and SMC keys that Apple may change between macOS releases

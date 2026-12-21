@@ -33,6 +33,16 @@ struct CSVExportTests {
         #expect(try #require(column["timestamp"]).hasPrefix("2026-"))
     }
 
+    @Test func csvHeaderNamesBatteryTemperature() {
+        let header = CSVExport.history([]).split(separator: "\n").map(String.init).first ?? ""
+        #expect(header.contains("battery_temperature_c"))
+        #expect(!header.contains(",temperature_c"))
+    }
+
+    @Test func temperatureMetricTitle() {
+        #expect(HistoryMetric.temperature.title == "Battery Temperature")
+    }
+
     @Test func eventsAreChronologicalAndQuoted() {
         let late = PDEvent(date: Date(timeIntervalSince1970: 2000), kind: .hardReset, port: 0, count: 1,
                            detail: "PD hard reset", voltage: 20000, current: 4700)
