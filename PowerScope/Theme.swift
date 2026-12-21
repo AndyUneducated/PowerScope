@@ -172,6 +172,14 @@ enum ReadingLevel {
         return .normal
     }
 
+    /// Chip (CPU and GPU) temperature: amber from 85 °C, red from 95 °C.
+    static func chipTemperature(_ celsius: Double?) -> ReadingLevel {
+        guard let celsius else { return .normal }
+        if celsius >= 95 { return .critical }
+        if celsius >= 85 { return .attention }
+        return .normal
+    }
+
     /// Apple considers a battery below 80 % of design capacity due for service.
     static func health(_ percent: Double?) -> ReadingLevel {
         guard let percent else { return .normal }

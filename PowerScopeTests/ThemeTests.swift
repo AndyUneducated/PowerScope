@@ -51,6 +51,14 @@ struct ThemeTests {
         #expect(snapshot(percent: 60, onPower: true, watts: -10).stateColor == Tone.attention.color)
     }
 
+    @Test func chipTemperatureLevels() {
+        #expect(ReadingLevel.chipTemperature(84.9) == .normal)
+        #expect(ReadingLevel.chipTemperature(85) == .attention)
+        #expect(ReadingLevel.chipTemperature(94.9) == .attention)
+        #expect(ReadingLevel.chipTemperature(95) == .critical)
+        #expect(ReadingLevel.chipTemperature(nil) == .normal)
+    }
+
     @Test func readingLevels() {
         #expect(ReadingLevel.temperature(35) == .normal)
         #expect(ReadingLevel.temperature(41) == .attention)

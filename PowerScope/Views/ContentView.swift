@@ -1,16 +1,17 @@
 import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
-    case overview, charging, history, battery, raw, settings
+    case overview, charging, cooling, history, battery, raw, settings
     var id: Self { self }
 
     /// The pages listed at the top of the sidebar; Settings sits apart at the bottom.
-    static let dataPages: [Page] = [.overview, .charging, .history, .battery, .raw]
+    static let dataPages: [Page] = [.overview, .charging, .cooling, .history, .battery, .raw]
 
     var title: String {
         switch self {
         case .overview: "Overview"
         case .charging: "Charging"
+        case .cooling: "Cooling"
         case .history: "History"
         case .battery: "Battery Health"
         case .raw: "Raw Data"
@@ -22,6 +23,7 @@ enum Page: String, CaseIterable, Identifiable {
         switch self {
         case .overview: "gauge.with.dots.needle.67percent"
         case .charging: "bolt.fill"
+        case .cooling: "fan"
         case .history: "chart.xyaxis.line"
         case .battery: "heart.text.square"
         case .raw: "list.bullet.rectangle"
@@ -63,6 +65,7 @@ struct ContentView: View {
                     switch page ?? .overview {
                     case .overview: OverviewPage()
                     case .charging: ChargingPage()
+                    case .cooling: CoolingPage()
                     case .history: HistoryPage()
                     case .battery: BatteryPage()
                     case .raw: RawDataPage()
@@ -372,20 +375,80 @@ struct RawRow: Identifiable {
 }
 
 struct RawDataPage: View {
+    private enum Section: String, CaseIterable, Identifiable {
+        case battery = "Battery keys"
+        case temperature = "Temperature sensors"
+        var id: Self { self }
+    }
+
     @Environment(BatteryMonitor.self) private var monitor
+    @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
     @State private var query = ""
+    @State private var section: Section = .battery
+
+    private func matches(_ strings: String...) -> Bool {
+        query.isEmpty || strings.contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    private func kindName(_ kind: SensorKind) -> String {
+        switch kind {
+        case .cpu: "CPU"
+        case .gpu: "GPU"
+        case .battery: "Battery"
+        case .other: "Other"
+        }
+    }
 
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("Data", selection: $section) {
+                ForEach(Section.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .padding(10)
+            switch section {
+            case .battery: batteryTable
+            case .temperature: sensorTable
+            }
+        }
+        .searchable(text: $query, prompt: "Search keys or values")
+        .onAppear { monitor.includeRawData = true; monitor.includeThermalSensors = true }
+        .onDisappear { monitor.includeRawData = false; monitor.includeThermalSensors = false }
+    }
+
+    private var batteryTable: some View {
         let rows = monitor.snapshot.raw
-            .filter { query.isEmpty || $0.key.localizedCaseInsensitiveContains(query) || $0.value.localizedCaseInsensitiveContains(query) }
+            .filter { matches($0.key, $0.value) }
             .map { RawRow(key: $0.key, value: $0.value) }
-        Table(rows) {
+        return Table(rows) {
             TableColumn("Key (IOKit AppleSmartBattery)") { Text($0.key).textSelection(.enabled) }
                 .width(min: 220, ideal: 340)
             TableColumn("Value") { Text($0.value).monospacedDigit().textSelection(.enabled) }
         }
-        .searchable(text: $query, prompt: "Search keys or values")
-        .onAppear { monitor.includeRawData = true }
-        .onDisappear { monitor.includeRawData = false }
     }
+
+    private var sensorTable: some View {
+        let rows = monitor.thermal.sensors
+            .filter { matches($0.key, kindName($0.kind), Format.temperature($0.value, digits: 1, unit: temperatureUnit)) }
+            .map { SensorRow(key: $0.key, kind: kindName($0.kind), value: Format.temperature($0.value, digits: 1, unit: temperatureUnit)) }
+        return Table(rows) {
+            TableColumn("Key (SMC)") { Text($0.key).textSelection(.enabled) }
+                .width(min: 120, ideal: 200)
+            TableColumn("Kind") { Text($0.kind) }
+                .width(min: 70, ideal: 90)
+            TableColumn("Value") { Text($0.value).monospacedDigit().textSelection(.enabled) }
+        }
+        .overlay {
+            if monitor.thermal.sensors.isEmpty { Text("No temperature sensors read yet").foregroundStyle(.secondary) }
+        }
+    }
+}
+
+struct SensorRow: Identifiable {
+    let key: String
+    let kind: String
+    let value: String
+    var id: String { key }
 }
