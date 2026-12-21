@@ -18,26 +18,26 @@ signal(SIGPIPE, SIG_IGN)
 
 // MARK: - XPC
 
-/// The exported object. Each request hops onto the main actor, where `FanController` lives.
+/// The exported object. Each request hops onto the main actor, where `FanEngine` lives.
 nonisolated final class FanHelperEndpoint: NSObject, FanHelperXPC {
     func setAutomatic(reply: @escaping @Sendable (String?) -> Void) {
-        Task { @MainActor in reply(FanController.shared.setAutomatic()) }
+        Task { @MainActor in reply(FanEngine.shared.setAutomatic()) }
     }
 
     func setManual(percent: Double, seconds: Double, reply: @escaping @Sendable (String?) -> Void) {
-        Task { @MainActor in reply(FanController.shared.setManual(percent: percent, seconds: seconds)) }
+        Task { @MainActor in reply(FanEngine.shared.setManual(percent: percent, seconds: seconds)) }
     }
 
     func status(reply: @escaping @Sendable (Data) -> Void) {
-        Task { @MainActor in reply(FanController.shared.status().encoded()) }
+        Task { @MainActor in reply(FanEngine.shared.status().encoded()) }
     }
 
     func heartbeat() {
-        Task { @MainActor in FanController.shared.heartbeat() }
+        Task { @MainActor in FanEngine.shared.heartbeat() }
     }
 
     func selfTest(reply: @escaping @Sendable (String?) -> Void) {
-        Task { @MainActor in reply(await FanController.shared.selfTest()) }
+        Task { @MainActor in reply(await FanEngine.shared.selfTest()) }
     }
 }
 
@@ -67,10 +67,10 @@ private let powerCallback: IOServiceInterestCallback = { _, _, messageType, argu
         case kMessageCanSystemSleep:
             IOAllowPowerChange(rootPowerPort, Int(bitPattern: argument))
         case kMessageSystemWillSleep:
-            FanController.shared.willSleep()
+            FanEngine.shared.willSleep()
             IOAllowPowerChange(rootPowerPort, Int(bitPattern: argument))
         case kMessageSystemHasPoweredOn:
-            FanController.shared.didWake()
+            FanEngine.shared.didWake()
         default:
             break
         }
@@ -94,7 +94,7 @@ for sig in [SIGTERM, SIGINT, SIGHUP] {
     let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
     source.setEventHandler {
         MainActor.assumeIsolated {
-            FanController.shared.terminate()
+            FanEngine.shared.terminate()
             exit(0)
         }
     }
@@ -104,12 +104,12 @@ for sig in [SIGTERM, SIGINT, SIGHUP] {
 
 // MARK: - Start
 
-FanController.shared.start()
+FanEngine.shared.start()
 
 let tickTimer = DispatchSource.makeTimerSource(queue: .main)
 tickTimer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(100))
 tickTimer.setEventHandler {
-    MainActor.assumeIsolated { FanController.shared.tick() }
+    MainActor.assumeIsolated { FanEngine.shared.tick() }
 }
 tickTimer.resume()
 

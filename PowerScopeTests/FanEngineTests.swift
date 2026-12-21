@@ -35,7 +35,7 @@ private final class FakeFanSMC: FanSMCWriting {
     func modes() -> [Double?] { [values["F0md"], values["F1md"]] }
 }
 
-struct FanControllerTests {
+struct FanEngineTests {
     private let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
 
     private final class Clock {
@@ -43,9 +43,9 @@ struct FanControllerTests {
         init(_ now: Date) { self.now = now }
     }
 
-    private func make(_ smc: FakeFanSMC, clock: Clock? = nil, chip: Double? = 50) -> FanController {
+    private func make(_ smc: FakeFanSMC, clock: Clock? = nil, chip: Double? = 50) -> FanEngine {
         let clock = clock ?? Clock(t0)
-        return FanController(writer: smc, chipTemperature: { chip }, now: { clock.now },
+        return FanEngine(writer: smc, chipTemperature: { chip }, now: { clock.now },
                              storedMethod: "plain", saveMethod: { _ in })
     }
 

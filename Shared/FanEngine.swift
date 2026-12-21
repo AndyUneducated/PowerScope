@@ -3,7 +3,7 @@ import os
 
 nonisolated let fanHelperLog = Logger(subsystem: "local.powerscope.fanhelper", category: "helper")
 
-/// The SMC operations `FanController` needs; `SMCWriter` in the helper, a fake in tests.
+/// The SMC operations `FanEngine` needs; `SMCWriter` in the helper, a fake in tests.
 protocol FanSMCWriting: AnyObject {
     func exists(_ key: String) -> Bool
     func read(_ key: String) -> Double?
@@ -16,7 +16,7 @@ protocol FanSMCWriting: AnyObject {
 /// dispatch queue): the 1 Hz tick, XPC requests, sleep/wake and SIGTERM, so SMC writes never
 /// interleave. Decisions about reverting come from `FanSafety`; this class does the I/O and makes
 /// sure a revert actually lands (`needsRevert` until a read confirms every fan is automatic).
-final class FanController {
+final class FanEngine {
     private let writer: FanSMCWriting
     private let chipTemperature: () -> Double?
     private let now: () -> Date

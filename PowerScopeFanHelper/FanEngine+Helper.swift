@@ -1,13 +1,13 @@
 import Foundation
 
-extension FanController {
+extension FanEngine {
     /// The helper's controller: real SMC writes, the chip average from `ThermalReader`, and the
     /// self-test result kept in `FanHelperProtocol.methodFile`.
-    static let shared: FanController = {
+    static let shared: FanEngine = {
         let writer = SMCWriter()
         if !writer.isAvailable { fanHelperLog.error("AppleSMC is not available") }
         let thermal = ThermalReader()
-        return FanController(writer: writer,
+        return FanEngine(writer: writer,
                              chipTemperature: { thermal.read(includeSensors: false).chipTemperature },
                              storedMethod: loadMethod(),
                              saveMethod: { saveMethod($0) })
