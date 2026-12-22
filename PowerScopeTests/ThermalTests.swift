@@ -36,7 +36,7 @@ struct ThermalTests {
         #expect(s.hottestTemperature == 30)
         #expect(s.batteryTemperatures == [31.7])
 
-        let fallback = classify(["Tz01": 25, "TB0T": 31.7], model: unknown)
+        let fallback = classify(["Tp01": 25, "TB0T": 31.7], model: unknown)
         #expect(fallback.hottestTemperature == 25)
         #expect(fallback.batteryTemperatures == [31.7])
     }
@@ -93,6 +93,65 @@ struct ThermalTests {
         #expect(s.fanPercent == 50)
     }
 
+    /// Unknown models: "hottest" covers die sensors only, never the constant setpoints
+    /// (`Tf06`/`Tf16` read 99.3/99.6 °C, `TCMb` up to 103 °C) or board sensors.
+    @Test func fallbackHottestExcludesConstantsAndNonDieKeys() {
+        let s = classify(["Tp00": 70, "Tf04": 72, "Tg0U": 75, "Te05": 60,
+                          "Tf06": 99.3, "Tf16": 99.6, "TCMb": 103, "TA0P": 80, "TB0T": 31],
+                         model: unknown)
+        #expect(s.hottestTemperature == 75)
+        #expect(s.chipTemperature == nil)
+        #expect(s.batteryTemperatures == [31])
+        #expect(SensorTable.isFallbackDieSensor("Tp00"))
+        #expect(SensorTable.isFallbackDieSensor("Tf04"))
+        #expect(!SensorTable.isFallbackDieSensor("Tf06"))
+        #expect(!SensorTable.isFallbackDieSensor("Tf16"))
+        #expect(!SensorTable.isFallbackDieSensor("TCMb"))
+        #expect(!SensorTable.isFallbackDieSensor("TA0P"))
+    }
+
+    /// The unknown-model read fetches the die sensors and battery keys only, not every `T*` key.
+    @Test func fallbackReadsOnlyDieAndBatteryKeys() {
+        let smc = RecordingSMC()
+        let reader = ThermalReader(smc: smc, model: unknown)
+        _ = reader.read(includeSensors: false)
+        smc.reads.removeAll()
+        let s = reader.read(includeSensors: false)
+        let temperatureReads = Set(smc.reads.filter { $0.hasPrefix("T") })
+        #expect(temperatureReads == ["Tp00", "Tg0U", "Tf04", "TB0T"])
+        #expect(s.hottestTemperature == 75)
+        #expect(s.sensors.isEmpty)
+    }
+
+    /// Raw Data still lists every key on unknown models; "hottest" still skips the constants.
+    @Test func fallbackWithSensorsListsEverythingButHottestStaysOnDie() {
+        let smc = RecordingSMC()
+        let reader = ThermalReader(smc: smc, model: unknown)
+        let s = reader.read(includeSensors: true)
+        #expect(s.sensors.map(\.key) == RecordingSMC.temperatures.keys.sorted())
+        #expect(s.hottestTemperature == 75)
+    }
+
+    /// Mac17,6 reads exactly the table's keys (plus battery), and averages as before.
+    @Test func knownModelReadsTableKeysOnly() throws {
+        let smc = RecordingSMC()
+        let reader = ThermalReader(smc: smc, model: known)
+        _ = reader.read(includeSensors: false)
+        smc.reads.removeAll()
+        let s = reader.read(includeSensors: false)
+        #expect(Set(smc.reads.filter { $0.hasPrefix("T") }) == ["Tp00", "Tg0U", "TB0T"])
+        #expect(try #require(s.chipTemperature) == 72.5)
+        #expect(s.hottestTemperature == 75)
+    }
+
+    /// The helper's overheat input: nothing is read on a model without a table.
+    @Test func chipTemperatureSkipsUnknownModels() {
+        let smc = RecordingSMC()
+        #expect(ThermalReader(smc: smc, model: unknown).chipTemperature() == nil)
+        #expect(smc.reads.isEmpty)
+        #expect(ThermalReader(smc: smc, model: known).chipTemperature() == 72.5)
+    }
+
     /// An SMC that is unavailable on the first read must not leave the reader empty for good.
     @Test func failedDiscoveryIsRetried() throws {
         let smc = FakeSMC()
@@ -126,4 +185,26 @@ private final class FakeSMC: SMCSource {
     }
 
     func value(_ key: String) -> Double? { available ? values[key] : nil }
+}
+
+/// An available SMC that records every key read.
+private final class RecordingSMC: SMCSource {
+    static let temperatures: [String: Double] = [
+        "Tp00": 70, "Tg0U": 75, "Tf04": 72, "Tf06": 99.3, "Tf16": 99.6,
+        "TCMb": 103, "TD00": 40, "TA0P": 30, "TB0T": 31,
+    ]
+    private let values = temperatures.merging(["FNum": 0]) { a, _ in a }
+    var reads: [String] = []
+
+    func allKeys() -> [String] { values.keys.sorted() }
+
+    func rawValue(_ key: String) -> (type: String, bytes: [UInt8])? {
+        guard values[key] != nil else { return nil }
+        return (key == "FNum" ? "ui8 " : "flt ", [])
+    }
+
+    func value(_ key: String) -> Double? {
+        reads.append(key)
+        return values[key]
+    }
 }

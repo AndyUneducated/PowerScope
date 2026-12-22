@@ -8,7 +8,7 @@ extension FanEngine {
         if !writer.isAvailable { fanHelperLog.error("AppleSMC is not available") }
         let thermal = ThermalReader()
         return FanEngine(writer: writer,
-                             chipTemperature: { thermal.read(includeSensors: false).chipTemperature },
+                             chipTemperature: { thermal.chipTemperature() },
                              storedMethod: loadMethod(),
                              saveMethod: { saveMethod($0) })
     }()

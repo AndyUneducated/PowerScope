@@ -4,6 +4,7 @@ import SwiftUI
 struct CoolingPage<Controls: View>: View {
     @Environment(BatteryMonitor.self) private var monitor
     @Environment(AppNavigation.self) private var navigation
+    @Environment(FanController.self) private var fans
     @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
     @ViewBuilder var controls: Controls
 
@@ -47,7 +48,7 @@ struct CoolingPage<Controls: View>: View {
                             caption: "Heat the fans have to move")
             }
 
-            if t.fans.isEmpty {
+            if !FanUI.showsControls(mode: fans.mode, availability: fans.availability, hasFanReadings: !t.fans.isEmpty) {
                 Card(title: "Fans", symbol: "fan") {
                     Text("This Mac has no fans").foregroundStyle(.secondary)
                 }
@@ -87,14 +88,23 @@ struct CoolingPage<Controls: View>: View {
                     Button("All sensors") { navigation.showTemperatureSensors() }
                         .buttonStyle(.link)
                 }
-                Card(title: "Last hour", symbol: "chart.xyaxis.line") {
-                    Text("Chip temperature").font(.caption).foregroundStyle(.secondary)
-                    HistoryChart(metric: .chipTemperature, range: .hour, compact: true).frame(height: 110)
-                    Text("Fan speed").font(.caption).foregroundStyle(.secondary)
-                    HistoryChart(metric: .fanSpeed, range: .hour, compact: true).frame(height: 110)
+                // History is recorded only on Macs with a battery (it is stored with the
+                // battery samples), so a desktop Mac would show empty charts forever.
+                if s.hasBattery {
+                    Card(title: "Last hour", symbol: "chart.xyaxis.line") {
+                        Text("Chip temperature").font(.caption).foregroundStyle(.secondary)
+                        HistoryChart(metric: .chipTemperature, range: .hour, compact: true).frame(height: 110)
+                        if !t.fans.isEmpty {
+                            Text("Fan speed").font(.caption).foregroundStyle(.secondary)
+                            HistoryChart(metric: .fanSpeed, range: .hour, compact: true).frame(height: 110)
+                        }
+                    }
                 }
             }
         }
+        // Chip and fans every second while this page shows (every 5 s otherwise).
+        .onAppear { monitor.setShowsLiveThermal(true, .coolingPage) }
+        .onDisappear { monitor.setShowsLiveThermal(false, .coolingPage) }
     }
 }
 
@@ -139,7 +149,9 @@ struct FanControls: View {
                 Label("Another app is controlling the fans.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(Tone.attention.foreground)
             }
-            switch fans.availability {
+            // A running mode keeps its controls (and Back to Automatic) even if the fan
+            // readings drop out, which would otherwise read as "no fans".
+            switch fans.mode != .automatic ? .installed : fans.availability {
             case .noFans:
                 EmptyView()
             case .unsupported:

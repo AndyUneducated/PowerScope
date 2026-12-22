@@ -16,15 +16,18 @@ struct LiveReading: Identifiable {
 
 /// Polls the battery every second (and immediately on IOKit battery notifications),
 /// keeps the latest snapshot for the UI, records 5-second history windows and logs PD events.
+/// Chip temperatures and fans are read every second only while something shows them live
+/// (`ThermalDemand`), otherwise every 5 s for the history.
 @Observable
 final class BatteryMonitor {
     static let refreshInterval: Duration = .seconds(1)
-    static let sampleInterval: TimeInterval = 5
+    static let sampleInterval: TimeInterval = SamplingClock.historyInterval
     static let retention: TimeInterval = 7 * 24 * 3600
     static let liveWindow: TimeInterval = 180
 
     private(set) var snapshot: BatterySnapshot
-    /// Latest chip temperature and fan reading; updated every tick, also on Macs without a battery.
+    /// Latest chip temperature and fan reading, also on Macs without a battery. Updated every
+    /// second while `thermalDemand` needs live values, else every 5 s.
     private(set) var thermal = ThermalSnapshot()
     private(set) var history: [HistoryPoint] = []
     private(set) var live: [LiveReading] = []
@@ -38,7 +41,7 @@ final class BatteryMonitor {
     /// One thermal reading per entry of `window`, for the chip temperature statistics.
     @ObservationIgnored private var thermalWindow: [ThermalSnapshot] = []
     @ObservationIgnored private let thermalReader = ThermalReader()
-    @ObservationIgnored private var windowStart = Date.now
+    @ObservationIgnored private var clock = SamplingClock(windowStart: .now)
     @ObservationIgnored private var lastPruneDate = Date.distantPast
     @ObservationIgnored private var lastReadDate = Date.distantPast
     @ObservationIgnored private var previousTracking = PDTrackingState()
@@ -54,11 +57,46 @@ final class BatteryMonitor {
     }
 
     /// Set while the Raw Data page is open: a full sensor read costs ~60 ms against ~6 ms for chip-only.
-    @ObservationIgnored var includeThermalSensors = false
+    @ObservationIgnored var includeThermalSensors = false {
+        didSet { if includeThermalSensors, !oldValue { refreshThermal() } }
+    }
+
+    /// Views on screen that show chip temperature or fans live.
+    enum ThermalViewer: Hashable {
+        case coolingPage, panel
+    }
+
+    @ObservationIgnored private var liveViewers: Set<ThermalViewer> = []
+    /// Whether a fan mode runs; set by `FanController.live`.
+    @ObservationIgnored var fanModeActive: () -> Bool = { false }
+
+    var thermalDemand: ThermalDemand {
+        ThermalDemand(coolingPage: liveViewers.contains(.coolingPage), panel: liveViewers.contains(.panel),
+                      rawData: includeThermalSensors, fanMode: fanModeActive())
+    }
+
+    /// Called as a view that shows live thermal values appears and disappears. Appearing reads
+    /// at once, so the view does not start from a reading up to 5 s old.
+    func setShowsLiveThermal(_ shows: Bool, _ viewer: ThermalViewer) {
+        if shows {
+            if liveViewers.insert(viewer).inserted { refreshThermal() }
+        } else {
+            liveViewers.remove(viewer)
+        }
+    }
+
+    private func refreshThermal() {
+        let now = Date.now
+        thermal = thermalReader.read(includeSensors: includeThermalSensors)
+        clock.didReadThermal(at: now)
+    }
 
     init() {
         container = Self.makeContainer()
         snapshot = BatteryReader.read()
+        // Read once now, so fan availability and the Cooling figures are right before the first tick.
+        thermal = thermalReader.read(includeSensors: false)
+        clock.didReadThermal(at: .now)
         loadHistory()
         loadEvents()
         loadIssueBaseline()
@@ -93,12 +131,15 @@ final class BatteryMonitor {
         snapshot = BatteryReader.read(now: now, includeRaw: includeRawData)
         appendLive(snapshot)
         trackPowerDelivery(snapshot)
-        thermal = thermalReader.read(includeSensors: includeThermalSensors)
+        let step = clock.step(now: now, demand: thermalDemand, hasBattery: snapshot.hasBattery)
+        if step.readThermal {
+            thermal = thermalReader.read(includeSensors: includeThermalSensors)
+            if snapshot.hasBattery { thermalWindow.append(thermal) }
+        }
 
         guard snapshot.hasBattery else { return }
         window.append(snapshot)
-        thermalWindow.append(thermal)
-        if now.timeIntervalSince(windowStart) >= Self.sampleInterval - 0.25 {
+        if step.flushHistory {
             flushWindow(endingAt: now)
         }
         if now.timeIntervalSince(lastPruneDate) > 3600 { prune(now: now) }
@@ -118,7 +159,7 @@ final class BatteryMonitor {
     }
 
     private func flushWindow(endingAt end: Date) {
-        defer { window.removeAll(); thermalWindow.removeAll(); windowStart = end }
+        defer { window.removeAll(); thermalWindow.removeAll() }
         guard let last = window.last else { return }
 
         func stats(_ values: [Double]) -> (avg: Double, min: Double, max: Double)? {
@@ -317,7 +358,7 @@ final class BatteryMonitor {
         history.removeAll()
         window.removeAll()
         thermalWindow.removeAll()
-        windowStart = .now
+        clock.restartWindow(at: .now)
     }
 
     nonisolated static func deleteAllSamples(in context: ModelContext) throws {

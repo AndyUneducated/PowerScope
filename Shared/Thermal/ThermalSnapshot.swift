@@ -25,7 +25,8 @@ nonisolated struct FanReading: Equatable, Sendable {
 nonisolated struct ThermalSnapshot: Equatable, Sendable {
     /// Average of the CPU and GPU die sensors. Nil when the model is not in `SensorTable`.
     var chipTemperature: Double?
-    /// Maximum over the CPU and GPU die sensors; over every non-battery sensor for unknown models.
+    /// Maximum over the CPU and GPU die sensors; for unknown models, over the die-sensor
+    /// candidates (`SensorTable.isFallbackDieSensor`).
     var hottestTemperature: Double?
     var cpuAverage: Double?
     var gpuAverage: Double?

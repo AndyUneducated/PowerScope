@@ -24,7 +24,11 @@ import Foundation
 /// 31.9 vs 31.89 °C).
 ///
 /// Other models are not listed: Stats has M1–M4 tables, but the model-identifier → chip mapping
-/// and the keys could not be checked on hardware here. Unlisted models fall back to "hottest".
+/// and the keys could not be checked on hardware here. Unlisted models fall back to "hottest",
+/// taken over the die-sensor groups only (`isFallbackDieSensor`): `Tp`, `Tg`, `Te` and `Tf`, the
+/// prefixes Stats uses for CPU and GPU cores across M1–M5, minus the known constants. Board,
+/// SSD, power-rail and other groups are neither read nor counted there. On Mac17,6 that is 126
+/// of the 344 float `T` keys.
 nonisolated struct SensorTable {
     private struct Keys {
         var cpu: Set<String>
@@ -41,6 +45,17 @@ nonisolated struct SensorTable {
     private static let models: [String: Keys] = [
         "Mac17,6": m5,
     ]
+
+    /// Keys that read a fixed value under any load (limits or setpoints, not sensors):
+    /// `Tf06` 99.3 °C, `Tf16` 99.6 °C and `TCMb` (up to 103 °C) on Mac17,6.
+    static let constantKeys: Set<String> = ["Tf06", "Tf16", "TCMb"]
+
+    private static let dieSensorPrefixes = ["Tp", "Tg", "Te", "Tf"]
+
+    /// A CPU/GPU die sensor candidate for models without a table.
+    static func isFallbackDieSensor(_ key: String) -> Bool {
+        !constantKeys.contains(key) && dieSensorPrefixes.contains { key.hasPrefix($0) }
+    }
 
     static func isKnown(model: String) -> Bool {
         models[model] != nil

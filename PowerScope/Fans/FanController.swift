@@ -56,6 +56,7 @@ final class FanController {
     @ObservationIgnored private let autoHeartbeat: Bool
     @ObservationIgnored private let selfCDHash: () -> String?
     @ObservationIgnored private let fileCDHash: (String) -> String?
+    @ObservationIgnored private let activity: FanActivity
     @ObservationIgnored private var modeStart: Date?
     @ObservationIgnored private var queue: Task<Void, Never>?
     @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
@@ -70,7 +71,8 @@ final class FanController {
          sleep: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) },
          autoHeartbeat: Bool = true,
          selfCDHash: @escaping () -> String? = { HelperInstaller.selfCDHash() },
-         fileCDHash: @escaping (String) -> String? = { HelperInstaller.cdhash(ofFileAt: $0) }) {
+         fileCDHash: @escaping (String) -> String? = { HelperInstaller.cdhash(ofFileAt: $0) },
+         activity: FanActivity = ProcessFanActivity()) {
         self.client = client
         self.runner = runner
         self.isInstalled = isInstalled
@@ -83,6 +85,7 @@ final class FanController {
         self.autoHeartbeat = autoHeartbeat
         self.selfCDHash = selfCDHash
         self.fileCDHash = fileCDHash
+        self.activity = activity
         client.onDisconnect = { [weak self] in self?.connectionLost() }
     }
 
@@ -108,6 +111,8 @@ final class FanController {
             isInstalled: isInstalled,
             hasFans: { [weak monitor] in !(monitor?.thermal.fans.isEmpty ?? true) },
             executablePath: executable, embeddedHelperPath: helper)
+        // Live (1 Hz) chip and fan readings while a mode runs.
+        monitor.fanModeActive = { [weak controller] in controller.map { $0.mode != .automatic } ?? false }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak controller] _ in
             MainActor.assumeIsolated { controller?.systemWillSleep() }
         }
@@ -291,12 +296,16 @@ final class FanController {
 
     // MARK: Heartbeat and status
 
+    /// Starts or stops the heartbeat as a mode starts or ends. While it runs, an activity keeps
+    /// App Nap from stretching the 2 s timer past the helper's 10 s heartbeat timeout (this is a
+    /// menu bar app, often with no window open).
     private func updateHeartbeat() {
         let active = mode != .automatic
         guard active != isHeartbeating else { return }
         isHeartbeating = active
         heartbeatTask?.cancel()
         heartbeatTask = nil
+        if active { activity.begin() } else { activity.end() }
         guard active, autoHeartbeat else { return }
         heartbeatTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -359,6 +368,24 @@ final class FanController {
     /// self-test as interrupted, since the helper cancels it.
     func systemWillSleep() {
         if selfTestRunning { sleptDuringSelfTest = true }
+    }
+
+    // MARK: Quit
+
+    /// Before the app quits: if a mode runs, hand the fans back to macOS now rather than leaving
+    /// it to the helper's heartbeat timeout. Waits for the helper at most `timeout`.
+    func prepareToQuit(timeout: Duration = .seconds(1)) async {
+        guard mode != .automatic else { return }
+        enterAutomatic()
+        generation += 1
+        lastChange = now()
+        enqueue { [self] in _ = try? await client.setAutomatic() }
+        let sent = queue
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let once = ResumeFlag()
+            Task { await sent?.value; if once.claim() { done.resume() } }
+            Task { try? await Task.sleep(for: timeout); if once.claim() { done.resume() } }
+        }
     }
 
     // MARK: Install
@@ -493,6 +520,77 @@ final class FanController {
     static func countdown(_ seconds: TimeInterval) -> String {
         let s = Int(max(0, seconds).rounded(.up))
         return "\(s / 60):" + (s % 60 < 10 ? "0" : "") + "\(s % 60)"
+    }
+}
+
+/// Holds off App Nap while a fan mode runs; a seam so tests can count begin/end.
+protocol FanActivity: AnyObject {
+    func begin()
+    func end()
+}
+
+final class ProcessFanActivity: FanActivity {
+    private var token: NSObjectProtocol?
+
+    func begin() {
+        guard token == nil else { return }
+        token = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                      reason: "Fan control heartbeat")
+    }
+
+    func end() {
+        guard let token else { return }
+        ProcessInfo.processInfo.endActivity(token)
+        self.token = nil
+    }
+}
+
+/// True for the first `claim` only.
+private final class ResumeFlag {
+    private var claimed = false
+    func claim() -> Bool {
+        defer { claimed = true }
+        return !claimed
+    }
+}
+
+/// Which fan controls the Cooling page, the menu bar panel and Settings show; kept apart from
+/// the views so it can be tested.
+enum FanUI {
+    /// The fan controls stay up whenever a mode runs, so Back to Automatic is always one click
+    /// away, even if the fan readings drop out.
+    static func showsControls(mode: FanController.Mode, availability: FanController.Availability,
+                              hasFanReadings: Bool) -> Bool {
+        mode != .automatic || (availability != .noFans && hasFanReadings)
+    }
+
+    enum PanelControls: Equatable {
+        /// "Max fans 10 min", "30 min", "Set speed…"
+        case quickBoost
+        /// One line: fan control is not supported on this Mac.
+        case unsupported
+        /// The running mode's banner with Back to Auto.
+        case running
+    }
+
+    static func panelControls(mode: FanController.Mode, availability: FanController.Availability) -> PanelControls {
+        if mode != .automatic { return .running }
+        return availability == .unsupported ? .unsupported : .quickBoost
+    }
+
+    enum SettingsButton: Equatable {
+        case enable, update, remove
+    }
+
+    /// Remove is offered whenever the helper's files are on disk, whatever the fans read.
+    static func settingsButtons(_ availability: FanController.Availability, canRemove: Bool) -> [SettingsButton] {
+        switch availability {
+        case .unsupported: canRemove ? [.remove] : [.enable]
+        case .notInstalled: [.enable]
+        case .needsUpdate: [.update, .remove]
+        case .installed: [.remove]
+        case .noFans: canRemove ? [.remove] : []
+        }
     }
 }
 

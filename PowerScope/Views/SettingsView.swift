@@ -115,23 +115,18 @@ private struct FanControlSettingsRow: View {
                 } else {
                     Text(status).foregroundStyle(.secondary)
                 }
-                switch fans.availability {
-                case .unsupported where fans.canRemove:
-                    Button("Remove…") { Task { try? await fans.uninstall() } }
-                        .disabled(fans.isBusy)
-                case .notInstalled, .unsupported:
-                    Button("Enable…") { Task { try? await fans.install() } }
-                        .disabled(fans.isBusy || fans.installBlocker != nil)
-                case .needsUpdate:
-                    Button("Update…") { Task { try? await fans.install() } }
-                        .disabled(fans.isBusy || fans.installBlocker != nil)
-                    Button("Remove…") { Task { try? await fans.uninstall() } }
-                        .disabled(fans.isBusy)
-                case .installed:
-                    Button("Remove…") { Task { try? await fans.uninstall() } }
-                        .disabled(fans.isBusy)
-                case .noFans:
-                    EmptyView()
+                ForEach(FanUI.settingsButtons(fans.availability, canRemove: fans.canRemove), id: \.self) { button in
+                    switch button {
+                    case .enable:
+                        Button("Enable…") { Task { try? await fans.install() } }
+                            .disabled(fans.isBusy || fans.installBlocker != nil)
+                    case .update:
+                        Button("Update…") { Task { try? await fans.install() } }
+                            .disabled(fans.isBusy || fans.installBlocker != nil)
+                    case .remove:
+                        Button("Remove…") { Task { try? await fans.uninstall() } }
+                            .disabled(fans.isBusy)
+                    }
                 }
             }
         }

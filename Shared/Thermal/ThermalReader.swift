@@ -3,8 +3,9 @@ import Foundation
 /// Reads chip temperatures and fans from the SMC. Read-only.
 ///
 /// The first `read` enumerates the SMC's key names once and keeps the float `T*` keys; later
-/// reads fetch only the classified CPU/GPU/battery keys (or every temperature key when the model
-/// is unknown or the caller wants the full sensor list). Discovery is retried on later reads
+/// reads fetch only the classified CPU/GPU/battery keys (for a model without a table, the
+/// die-sensor candidates and battery keys), or every temperature key when the caller wants the
+/// full sensor list (Raw Data). Discovery is retried on later reads
 /// until it succeeds, so an SMC that was unavailable at launch does not leave it empty for good.
 final class ThermalReader {
     /// Readings outside this range are dead or placeholder sensors.
@@ -13,6 +14,7 @@ final class ThermalReader {
     private let smc: SMCSource
     private let model: String
     private var temperatureKeys: [String]?
+    /// The keys a read without the sensor list fetches.
     private var chipKeys: [String] = []
     private var fanCount: Int?
 
@@ -23,7 +25,7 @@ final class ThermalReader {
 
     func read(includeSensors: Bool) -> ThermalSnapshot {
         let all = discoverKeys()
-        let keys = includeSensors || !SensorTable.isKnown(model: model) ? all : chipKeys
+        let keys = includeSensors ? all : chipKeys
         var values: [String: Double] = [:]
         for key in keys { values[key] = smc.value(key) }
 
@@ -41,13 +43,23 @@ final class ThermalReader {
         return snapshot
     }
 
+    /// The chip average alone, for the helper's overheat guard. Nil without reading anything
+    /// on a model without a sensor table, where there is no chip average.
+    func chipTemperature() -> Double? {
+        guard SensorTable.isKnown(model: model) else { return nil }
+        return read(includeSensors: false).chipTemperature
+    }
+
     /// Caches the key list and fan count only once each has been read successfully.
     private func discoverKeys() -> [String] {
         if temperatureKeys == nil {
             let keys = smc.allKeys().filter { $0.hasPrefix("T") && smc.rawValue($0)?.type == "flt " }
             if !keys.isEmpty {
                 temperatureKeys = keys
-                chipKeys = keys.filter { SensorTable.kind(of: $0, model: model) != .other }
+                let known = SensorTable.isKnown(model: model)
+                chipKeys = keys.filter {
+                    SensorTable.kind(of: $0, model: model) != .other || (!known && SensorTable.isFallbackDieSensor($0))
+                }
             }
         }
         if fanCount == nil, let count = smc.value("FNum") {
@@ -72,7 +84,9 @@ final class ThermalReader {
 
         return ThermalSnapshot(
             chipTemperature: isKnown ? average(chip) : nil,
-            hottestTemperature: isKnown ? chip.max() : readings(.other).max(),
+            hottestTemperature: isKnown
+                ? chip.max()
+                : valid.filter { SensorTable.isFallbackDieSensor($0.key) }.map(\.value).max(),
             cpuAverage: average(cpu),
             gpuAverage: average(gpu),
             batteryTemperatures: readings(.battery),

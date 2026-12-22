@@ -32,14 +32,17 @@ struct MenuBarPanel: View {
             PanelCoolingSection(thermal: t, chipBefore: live ? chipFiveMinutesAgo(s.date) : nil,
                                 isVisible: live, unit: temperatureUnit, openCooling: openCooling)
 
-            Group {
-                if live {
-                    LoadAndChipChart()
-                } else {
-                    Color.clear
+            // History (and so this chart) is recorded only on Macs with a battery.
+            if s.hasBattery {
+                Group {
+                    if live {
+                        LoadAndChipChart()
+                    } else {
+                        Color.clear
+                    }
                 }
+                .frame(height: 88)
             }
-            .frame(height: 88)
 
             Divider()
             HStack {
@@ -52,7 +55,9 @@ struct MenuBarPanel: View {
         .padding(14)
         .frame(width: 360)
         .background(WindowVisibilityReader(isVisible: $isVisible))
-        .onChange(of: isVisible) { _, visible in
+        .onChange(of: live, initial: true) { _, visible in
+            // Chip and fans every second while the panel is open (every 5 s otherwise).
+            monitor.setShowsLiveThermal(visible, .panel)
             if !visible {
                 frozen = monitor.snapshot
                 frozenThermal = monitor.thermal
@@ -246,7 +251,7 @@ private struct PanelCoolingSection: View {
                         caption: PanelText.chipCaption(now: chip, before: chipBefore, unit: unit),
                         color: ReadingLevel.chipTemperature(chip).tone.foreground)
             // Back to Auto stays one click away while a mode runs, even if the fan readings drop out.
-            if fans.mode != .automatic || (fans.availability != .noFans && !t.fans.isEmpty) {
+            if FanUI.showsControls(mode: fans.mode, availability: fans.availability, hasFanReadings: !t.fans.isEmpty) {
                 controls
             }
         }
@@ -259,8 +264,11 @@ private struct PanelCoolingSection: View {
                 .foregroundStyle(Tone.attention.foreground)
         }
         let canAct = fans.availability == .installed
-        switch fans.mode {
-        case .automatic:
+        switch FanUI.panelControls(mode: fans.mode, availability: fans.availability) {
+        case .unsupported:
+            Text(FanController.unsupportedMessage)
+                .font(.caption).foregroundStyle(.secondary)
+        case .quickBoost:
             if let reason = fans.lastRevertReason {
                 Text("Returned to Automatic: \(FanController.revertText(reason, unit: unit))")
                     .font(.caption).foregroundStyle(.secondary)
@@ -273,7 +281,7 @@ private struct PanelCoolingSection: View {
                     .fixedSize()
             }
             .disabled(fans.isBusy)
-        case .boost, .manual:
+        case .running:
             banner
             HStack(spacing: 6) {
                 panelButton("+10 min") { fans.extend(minutes: 10) }
@@ -281,7 +289,8 @@ private struct PanelCoolingSection: View {
                 panelButton("Set speed…", action: openCooling)
             }
         }
-        if let message = fans.message {
+        // In Unsupported the line above already says it.
+        if let message = fans.message, message != FanController.unsupportedMessage {
             Text(message).font(.caption).foregroundStyle(Tone.critical.foreground)
         }
     }

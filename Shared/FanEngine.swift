@@ -65,8 +65,10 @@ final class FanEngine {
     /// `slowRetryInterval` seconds, without ever giving up. A fan another app puts in manual is
     /// left alone.
     func tick() {
-        if case .manual = safety.request {
-            if let reason = safety.tick(now: now(), chipTemperature: chipTemperature()) { revert(reason) }
+        if case let .manual(percent, _) = safety.request {
+            // Full speed ignores the chip temperature (`FanSafety.tick`), so skip the SMC read.
+            let chip = percent < 100 ? chipTemperature() : nil
+            if let reason = safety.tick(now: now(), chipTemperature: chip) { revert(reason) }
             return
         }
         guard needsRevert, !selfTestRunning else { return }

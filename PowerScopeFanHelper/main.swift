@@ -2,7 +2,7 @@
 // PowerScope, and hands the fans back to macOS whenever `FanSafety` says so.
 //
 // Everything runs on the main dispatch queue (the main actor): the 1 Hz safety tick, XPC
-// requests (hopped onto the main actor), sleep/wake notifications and SIGTERM.
+// requests (dispatched onto the main queue in arrival order), sleep/wake notifications and SIGTERM.
 
 import Foundation
 import IOKit
@@ -18,26 +18,33 @@ signal(SIGPIPE, SIG_IGN)
 
 // MARK: - XPC
 
-/// The exported object. Each request hops onto the main actor, where `FanEngine` lives.
+/// The exported object. Each request is handed to the main queue, where `FanEngine` lives.
+/// `DispatchQueue.main.async` is FIFO, so requests run in the order they arrived (a heartbeat
+/// never overtakes the `setManual` sent before it); `Task { @MainActor in }` does not promise that.
 nonisolated final class FanHelperEndpoint: NSObject, FanHelperXPC {
+    private func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { work() } }
+    }
+
     func setAutomatic(reply: @escaping @Sendable (String?) -> Void) {
-        Task { @MainActor in reply(FanEngine.shared.setAutomatic()) }
+        onMain { reply(FanEngine.shared.setAutomatic()) }
     }
 
     func setManual(percent: Double, seconds: Double, reply: @escaping @Sendable (String?) -> Void) {
-        Task { @MainActor in reply(FanEngine.shared.setManual(percent: percent, seconds: seconds)) }
+        onMain { reply(FanEngine.shared.setManual(percent: percent, seconds: seconds)) }
     }
 
     func status(reply: @escaping @Sendable (Data) -> Void) {
-        Task { @MainActor in reply(FanEngine.shared.status().encoded()) }
+        onMain { reply(FanEngine.shared.status().encoded()) }
     }
 
     func heartbeat() {
-        Task { @MainActor in FanEngine.shared.heartbeat() }
+        onMain { FanEngine.shared.heartbeat() }
     }
 
+    /// Starts in order like the rest; the self-test itself runs for ~30 s and answers when done.
     func selfTest(reply: @escaping @Sendable (String?) -> Void) {
-        Task { @MainActor in reply(await FanEngine.shared.selfTest()) }
+        onMain { Task { reply(await FanEngine.shared.selfTest()) } }
     }
 }
 

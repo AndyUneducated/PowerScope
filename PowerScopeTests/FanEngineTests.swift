@@ -49,6 +49,29 @@ struct FanEngineTests {
                              storedMethod: "plain", saveMethod: { _ in })
     }
 
+    /// Full speed ignores the chip temperature, so the helper does not read it (I1).
+    @Test func fullSpeedSkipsTheChipRead() {
+        final class Counter { var reads = 0 }
+        let counter = Counter()
+        let smc = FakeFanSMC()
+        let clock = Clock(t0)
+        let c = FanEngine(writer: smc, chipTemperature: { counter.reads += 1; return 50 }, now: { clock.now },
+                          storedMethod: "plain", saveMethod: { _ in })
+        #expect(c.setManual(percent: 100, seconds: 600) == nil)
+        for second in 1 ... 5 {
+            clock.now = t0.addingTimeInterval(Double(second))
+            c.tick()
+        }
+        #expect(counter.reads == 0)
+
+        #expect(c.setManual(percent: 50, seconds: 600) == nil)
+        let afterSet = counter.reads
+        #expect(afterSet >= 1)
+        clock.now = t0.addingTimeInterval(6)
+        c.tick()
+        #expect(counter.reads == afterSet + 1)
+    }
+
     @Test func revertRetriedUntilVerifiedReadShowsAutomatic() {
         let smc = FakeFanSMC()
         let c = make(smc)

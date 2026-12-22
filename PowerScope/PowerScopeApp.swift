@@ -8,6 +8,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Opens the main window; set by the menu bar label, which exists for the whole run.
     static var openMainWindow: (() -> Void)?
 
+    /// Runs before the app quits (hands the fans back to macOS); set by the app.
+    static var prepareToQuit: (() async -> Void)?
+
+    /// Quit waits (at most about a second) for the fans to be handed back to macOS.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let prepare = Self.prepareToQuit else { return .terminateNow }
+        Task {
+            await prepare()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     /// Opening the app again (Finder, Spotlight) while no window is showing brings the main
     /// window back, the way in when the menu bar item is out of reach.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -103,7 +116,9 @@ struct PowerScopeApp: App {
     init() {
         let monitor = BatteryMonitor()
         _monitor = State(initialValue: monitor)
-        _fans = State(initialValue: FanController.live(monitor: monitor))
+        let fans = FanController.live(monitor: monitor)
+        _fans = State(initialValue: fans)
+        AppDelegate.prepareToQuit = { await fans.prepareToQuit() }
     }
 
     var body: some Scene {

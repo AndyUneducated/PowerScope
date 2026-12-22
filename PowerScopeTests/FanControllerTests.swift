@@ -27,8 +27,12 @@ private final class FakeHelper: FanHelperClient {
 
     struct Unreachable: Error {}
 
+    /// `setAutomatic` takes this long to answer (a helper that hangs).
+    var setAutomaticDelay: Duration?
+
     func setAutomatic() async throws -> String? {
         calls.append(.setAutomatic)
+        if let setAutomaticDelay { try? await Task.sleep(for: setAutomaticDelay) }
         if unreachable { throw Unreachable() }
         helperStatus.mode = "automatic"
         return nil
@@ -79,6 +83,15 @@ private final class FakeRunner: PrivilegedRunner {
     }
 }
 
+/// Counts App Nap holds.
+private final class FakeActivity: FanActivity {
+    var begins = 0
+    var ends = 0
+    var isHeld: Bool { begins > ends }
+    func begin() { begins += 1 }
+    func end() { ends += 1 }
+}
+
 @MainActor
 struct FanControllerTests {
     private let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
@@ -92,7 +105,8 @@ struct FanControllerTests {
 
     private func make(_ helper: FakeHelper, installed: Bool = true, clock: Clock? = nil,
                       executable: String = "/Applications/PowerScope.app/Contents/MacOS/PowerScope",
-                      runner: FakeRunner? = nil, hasFans: Bool = true) async -> (FanController, FakeRunner) {
+                      runner: FakeRunner? = nil, hasFans: Bool = true,
+                      activity: FakeActivity = FakeActivity()) async -> (FanController, FakeRunner) {
         let clock = clock ?? Clock(t0)
         let runner = runner ?? FakeRunner(installed: installed)
         let defaults = UserDefaults(suiteName: "FanControllerTests-\(UUID().uuidString)")!
@@ -101,7 +115,8 @@ struct FanControllerTests {
                               executablePath: executable,
                               embeddedHelperPath: "/Applications/PowerScope.app/Contents/Library/LaunchServices/local.powerscope.fanhelper",
                               defaults: defaults, now: { clock.now }, sleep: { _ in }, autoHeartbeat: false,
-                              selfCDHash: { Self.appHash }, fileCDHash: { _ in Self.helperHash })
+                              selfCDHash: { Self.appHash }, fileCDHash: { _ in Self.helperHash },
+                              activity: activity)
         await c.start()
         return (c, runner)
     }
@@ -464,5 +479,115 @@ struct FanControllerTests {
         #expect(c.message == "The helper in PowerScope.app changed during install. Try again.")
         #expect(c.availability == .notInstalled)
         #expect(!helper.calls.contains(.selfTest))
+    }
+
+    // MARK: Final review fixes
+
+    /// I3: App Nap must not throttle the heartbeat, so an activity is held exactly while a
+    /// mode runs, and every way back to Automatic ends it.
+    @Test func appNapActivityHeldExactlyWhileAModeRuns() async {
+        let helper = FakeHelper()
+        let activity = FakeActivity()
+        let (c, _) = await make(helper, activity: activity)
+        #expect(activity.begins == 0)
+
+        c.boost(minutes: 10)
+        await c.settle()
+        #expect(activity.begins == 1 && activity.isHeld)
+        c.extend()
+        c.setManual(percent: 40)
+        c.setManual(percent: 60)
+        await c.settle()
+        #expect(activity.begins == 1)
+
+        c.setAutomatic()
+        await c.settle()
+        #expect(activity.ends == 1 && !activity.isHeld)
+        c.setAutomatic()
+        #expect(activity.ends == 1)
+
+        // The helper reverts by itself.
+        c.setManual(percent: 40)
+        await c.settle()
+        helper.helperStatus.mode = "automatic"
+        helper.helperStatus.lastRevert = RevertReason.overheat.rawValue
+        await c.pulse()
+        #expect(activity.begins == 2 && activity.ends == 2)
+
+        // The helper refuses.
+        helper.manualReply = "No."
+        c.boost(minutes: 10)
+        await c.settle()
+        #expect(c.mode == .automatic)
+        #expect(activity.begins == 3 && activity.ends == 3)
+
+        // The helper cannot be reached.
+        helper.manualReply = nil
+        helper.unreachable = true
+        c.boost(minutes: 10)
+        await c.settle()
+        #expect(activity.begins == 4 && activity.ends == 4)
+    }
+
+    /// M2: quitting during a mode hands the fans back to macOS first.
+    @Test func quitSendsAutomaticWhileAModeRuns() async {
+        let helper = FakeHelper()
+        let activity = FakeActivity()
+        let (c, _) = await make(helper, activity: activity)
+        c.boost(minutes: 10)
+        await c.settle()
+        helper.calls.removeAll()
+        await c.prepareToQuit(timeout: .seconds(5))
+        #expect(helper.calls == [.setAutomatic])
+        #expect(c.mode == .automatic)
+        #expect(!activity.isHeld)
+    }
+
+    @Test func quitInAutomaticSendsNothing() async {
+        let helper = FakeHelper()
+        let (c, _) = await make(helper)
+        helper.calls.removeAll()
+        await c.prepareToQuit(timeout: .seconds(5))
+        #expect(helper.calls.isEmpty)
+    }
+
+    /// A helper that does not answer never holds up quitting for longer than the timeout.
+    @Test func quitWaitsAtMostTheTimeout() async {
+        let helper = FakeHelper()
+        let (c, _) = await make(helper)
+        c.boost(minutes: 10)
+        await c.settle()
+        helper.setAutomaticDelay = .seconds(10)
+        let start = ContinuousClock.now
+        await c.prepareToQuit(timeout: .milliseconds(200))
+        #expect(ContinuousClock.now - start < .seconds(2))
+        #expect(helper.calls.last == .setAutomatic)
+    }
+
+    /// M1, M7: controls stay up while a mode runs (Back to Automatic is always reachable),
+    /// and an unsupported Mac gets one line instead of buttons that cannot work.
+    @Test func controlsVisibility() {
+        #expect(FanUI.showsControls(mode: .boost, availability: .noFans, hasFanReadings: false))
+        #expect(FanUI.showsControls(mode: .manual(percent: 40), availability: .noFans, hasFanReadings: false))
+        #expect(!FanUI.showsControls(mode: .automatic, availability: .noFans, hasFanReadings: false))
+        #expect(!FanUI.showsControls(mode: .automatic, availability: .installed, hasFanReadings: false))
+        #expect(FanUI.showsControls(mode: .automatic, availability: .installed, hasFanReadings: true))
+
+        #expect(FanUI.panelControls(mode: .automatic, availability: .unsupported) == .unsupported)
+        #expect(FanUI.panelControls(mode: .automatic, availability: .installed) == .quickBoost)
+        #expect(FanUI.panelControls(mode: .automatic, availability: .notInstalled) == .quickBoost)
+        #expect(FanUI.panelControls(mode: .boost, availability: .unsupported) == .running)
+        #expect(FanUI.panelControls(mode: .manual(percent: 10), availability: .installed) == .running)
+    }
+
+    /// M4: Remove follows the files on disk, also on a Mac that reads no fans.
+    @Test func settingsButtons() {
+        #expect(FanUI.settingsButtons(.noFans, canRemove: true) == [.remove])
+        #expect(FanUI.settingsButtons(.noFans, canRemove: false) == [])
+        #expect(FanUI.settingsButtons(.installed, canRemove: true) == [.remove])
+        #expect(FanUI.settingsButtons(.needsUpdate, canRemove: true) == [.update, .remove])
+        #expect(FanUI.settingsButtons(.notInstalled, canRemove: false) == [.enable])
+        #expect(FanUI.settingsButtons(.unsupported, canRemove: true) == [.remove])
+        #expect(FanUI.settingsButtons(.unsupported, canRemove: false) == [.enable])
     }
 }
