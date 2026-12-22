@@ -117,6 +117,104 @@ struct MenuBarTextTests {
     }
 }
 
+@Suite("Menu bar text: battery temperature and fans")
+struct MenuBarCoolingTextTests {
+    private let english = Locale(identifier: "en_US")
+
+    private func text(_ reading: MenuBarReading, _ options: MenuBarOptions) -> String {
+        MenuBarText.text(reading, options, locale: english)
+    }
+
+    @Test func batteryTemperatureOffByDefault() {
+        #expect(MenuBarOptions().showBatteryTemperature == false)
+        let r = MenuBarReading(percent: 82, batteryW: 45.26, systemLoadW: 18.4, inputW: 63.7, minutesLeft: 80,
+                               batteryTemperature: 31.4)
+        #expect(text(r, MenuBarOptions()) == "+45 W")
+        #expect(text(r, MenuBarOptions(showPercent: true, showTime: true)) == "82% +45 W 1:20")
+    }
+
+    @Test func batteryTemperatureSegment() {
+        let r = MenuBarReading(percent: 82, batteryW: -8.4, systemLoadW: 8.4, inputW: nil, minutesLeft: nil,
+                               batteryTemperature: 31.4)
+        let options = MenuBarOptions(showBatteryTemperature: true, temperatureUnit: .celsius)
+        #expect(text(r, options) == "-8 W 31 °C")
+        #expect(MenuBarText.segments(r, options, locale: english).last?.format == "temperature")
+        #expect(text(r, MenuBarOptions(showBatteryTemperature: true, temperatureUnit: .fahrenheit)) == "-8 W 89 °F")
+        // No reading: the segment is left out rather than showing a dash.
+        var none = r
+        none.batteryTemperature = nil
+        #expect(text(none, options) == "-8 W")
+    }
+
+    @Test func fanBoostPrefix() {
+        let r = MenuBarReading(percent: 82, batteryW: -8.4, systemLoadW: 8.4, inputW: nil, minutesLeft: nil,
+                               fan: .boost(secondsLeft: 522))
+        #expect(text(r, MenuBarOptions()).hasPrefix("Fans max 8:42 "))
+        #expect(MenuBarText.segments(r, MenuBarOptions(), locale: english).first?.format == "fan")
+    }
+
+    @Test func fanManualPrefix() {
+        let r = MenuBarReading(percent: 82, batteryW: -8.4, systemLoadW: 8.4, inputW: nil, minutesLeft: nil,
+                               fan: .manual(percent: 60, secondsLeft: 3130))
+        #expect(text(r, MenuBarOptions(power: .none)) == "Fans 60 % 52:10")
+        #expect(text(r, MenuBarOptions()) == "Fans 60 % 52:10 -8 W")
+    }
+
+    @Test func fanPrefixShownWithEverythingOff() {
+        let r = MenuBarReading(percent: 82, batteryW: -8.4, systemLoadW: 8.4, inputW: nil, minutesLeft: 80,
+                               batteryTemperature: 31.4, fan: .boost(secondsLeft: 522))
+        let off = MenuBarOptions(showPercent: false, power: .none, decimals: false, showTime: false,
+                                 showBatteryTemperature: false)
+        #expect(text(r, off) == "Fans max 8:42")
+    }
+
+    @MainActor @Test func fanSegmentFollowsTheController() {
+        #expect(MenuBarFan(mode: .automatic, remaining: nil) == nil)
+        #expect(MenuBarFan(mode: .automatic, remaining: 30) == nil)
+        #expect(MenuBarFan(mode: .boost, remaining: 521.2) == .boost(secondsLeft: 522))
+        #expect(MenuBarFan(mode: .manual(percent: 59.6), remaining: 3130) == .manual(percent: 60, secondsLeft: 3130))
+        #expect(MenuBarFan(mode: .boost, remaining: nil) == nil)
+    }
+}
+
+@Suite("Menu bar panel text")
+struct MenuBarPanelTextTests {
+    private let english = Locale(identifier: "en_US")
+
+    @Test func contractDropsNeedlessDecimals() {
+        #expect(PanelText.contract(voltage: 28_000, current: 5_000, isLimit: false, locale: english) == "28 V · 5 A contract")
+        #expect(PanelText.contract(voltage: 20_000, current: 3_250, isLimit: true, locale: english) == "20 V · ≤ 3.25 A contract")
+        #expect(PanelText.contract(voltage: 15_000, current: 1_500, isLimit: false, locale: english) == "15 V · 1.5 A contract")
+    }
+
+    @Test func chipCaptionSaysWhichWay() {
+        #expect(PanelText.chipCaption(now: 81, before: 88.2, unit: .celsius, locale: english) == "chip · down 7 °C")
+        #expect(PanelText.chipCaption(now: 70, before: 67, unit: .celsius, locale: english) == "chip · up 3 °C")
+        #expect(PanelText.chipCaption(now: 70.2, before: 70, unit: .celsius, locale: english) == "chip · steady")
+        #expect(PanelText.chipCaption(now: 70, before: 65, unit: .fahrenheit, locale: english) == "chip · up 9 °F")
+        #expect(PanelText.chipCaption(now: 70, before: nil, unit: .celsius, locale: english) == "chip")
+    }
+
+    @Test func fanBannerCountsDown() {
+        let boost = PanelText.fanBanner(.boost(secondsLeft: 522), locale: english)
+        #expect(boost.headline == "Fans at full speed")
+        #expect(boost.timeLeft == "8:42 left")
+        #expect(boost.tail == ", then Automatic")
+        let manual = PanelText.fanBanner(.manual(percent: 60, secondsLeft: 3130), locale: english)
+        #expect(manual.headline == "Fans at 60 %")
+        #expect(manual.timeLeft == "52:10 left")
+    }
+
+    @Test func normalizedLinesStayInside() {
+        #expect(PanelText.normalized([], floor: 0) == [])
+        let load = PanelText.normalized([0, 50, 100], floor: 0)
+        #expect(load.first == 0)
+        #expect(load.allSatisfy { (0...1).contains($0) })
+        let flat = PanelText.normalized([70, 70], floor: nil)
+        #expect(flat.allSatisfy { $0 > 0.3 && $0 < 0.7 })
+    }
+}
+
 @Suite("Menu bar width")
 @MainActor
 struct MenuBarWidthTests {

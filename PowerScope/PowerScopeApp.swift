@@ -135,10 +135,39 @@ struct PowerScopeApp: App {
         MenuBarExtra {
             MenuBarPanel()
                 .environment(monitor)
+                .environment(navigation)
                 .environment(fans)
         } label: {
-            MenuBarLabel(snapshot: monitor.snapshot)
+            MenuBarLabel(snapshot: monitor.snapshot, fans: fans)
         }
         .menuBarExtraStyle(.window)
+
+        #if DEBUG
+        // `-panelPreview YES`: the menu bar panel in an ordinary window, to look at it without
+        // clicking the menu bar item. The menu bar label opens it once the fan preview has
+        // settled.
+        Window("Panel preview", id: "panelPreview") {
+            MenuBarPanel(alwaysLive: true)
+                .environment(monitor)
+                .environment(navigation)
+                .environment(fans)
+                // `-panelPreviewScheme dark|light` to check both appearances.
+                .preferredColorScheme(ColorScheme.preview)
+        }
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
+        #endif
     }
 }
+
+#if DEBUG
+private extension ColorScheme {
+    static var preview: ColorScheme? {
+        switch UserDefaults.standard.string(forKey: "panelPreviewScheme") {
+        case "dark": .dark
+        case "light": .light
+        default: nil
+        }
+    }
+}
+#endif

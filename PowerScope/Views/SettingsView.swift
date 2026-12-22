@@ -7,6 +7,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.power) private var power = MenuBarPower.battery
     @AppStorage(SettingsKey.powerDecimals) private var decimals = false
     @AppStorage(SettingsKey.showTime) private var showTime = false
+    @AppStorage(SettingsKey.showBatteryTemperature) private var showBatteryTemperature = false
     @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
 
     @State private var launchAtLogin = LoginItem.isEnabled
@@ -24,6 +25,7 @@ struct SettingsView: View {
                 Toggle("Show one decimal place", isOn: $decimals)
                     .disabled(power == .none)
                 Toggle("Show time remaining", isOn: $showTime)
+                Toggle("Show battery temperature", isOn: $showBatteryTemperature)
             }
 
             Section("General") {

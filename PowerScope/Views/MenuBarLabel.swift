@@ -11,22 +11,50 @@ import SwiftUI
 /// and a part that has stayed narrow takes no more room than it needs.
 struct MenuBarLabel: View {
     let snapshot: BatterySnapshot
+    let fans: FanController
     @Environment(\.openWindow) private var openWindow
     @AppStorage(SettingsKey.showPercent) private var showPercent = false
     @AppStorage(SettingsKey.power) private var power = MenuBarPower.battery
     @AppStorage(SettingsKey.powerDecimals) private var decimals = false
     @AppStorage(SettingsKey.showTime) private var showTime = false
+    @AppStorage(SettingsKey.showBatteryTemperature) private var showBatteryTemperature = false
+    @AppStorage(SettingsKey.temperatureUnit) private var temperatureUnit = TemperatureUnit.systemDefault()
     @State private var widths = MenuBarWidths()
+    /// Advanced once a second while PowerScope holds the fans, for the countdown. Not a
+    /// `TimelineView`: inside a menu bar label that redraws the status item without pause.
+    @State private var tick = Date.now
 
     var body: some View {
-        let segments = MenuBarText.segments(MenuBarReading(snapshot),
+        let holding = fans.mode != .automatic
+        // In Automatic the item redraws with the readings alone.
+        label(at: holding ? max(tick, .now) : .now)
+            .task(id: holding) {
+                while holding, !Task.isCancelled {
+                    tick = .now
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+            .onAppear {
+                AppDelegate.openMainWindow = { openWindow(id: "main") }
+                #if DEBUG
+                if UserDefaults.standard.bool(forKey: "panelPreview") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { openWindow(id: "panelPreview") }
+                }
+                #endif
+            }
+    }
+
+    private func label(at now: Date) -> some View {
+        let fan = MenuBarFan(mode: fans.mode, remaining: fans.remaining(now: now))
+        let segments = MenuBarText.segments(MenuBarReading(snapshot, fan: fan),
                                             MenuBarOptions(showPercent: showPercent, power: power,
-                                                           decimals: decimals, showTime: showTime))
+                                                           decimals: decimals, showTime: showTime,
+                                                           showBatteryTemperature: showBatteryTemperature,
+                                                           temperatureUnit: temperatureUnit))
         let text = segments.map(\.text).joined(separator: " ")
-        Image(nsImage: MenuBarImage.make(symbol: snapshot.batterySymbol, segments: segments,
-                                            widths: widths, at: .now))
+        return Image(nsImage: MenuBarImage.make(symbol: snapshot.batterySymbol, segments: segments,
+                                                widths: widths, at: now))
             .accessibilityLabel(text.isEmpty ? "PowerScope" : "PowerScope, \(text)")
-            .onAppear { AppDelegate.openMainWindow = { openWindow(id: "main") } }
     }
 }
 

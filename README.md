@@ -55,9 +55,10 @@
 
 ### 🧭 App
 - 🪟 Main window with Overview, Charging, History, Battery Health and Raw Data pages
-- 📍 Menu bar item with live power by default (battery power, system load or input power), optional percentage and time remaining, and a panel with the key numbers
+- 📍 Menu bar item with live power by default (battery power, system load or input power), optional percentage, time remaining and battery temperature. While PowerScope holds the fans, the item starts with the countdown ("Fans max 8:42", "Fans 60 % 52:10") whatever the options, so the fans are never left fast without a sign
+- 🧭 Menu bar panel in three sections: Power (system load against the charger's budget), Battery (charge, state, health, cycles, temperature) and Cooling (chip temperature and its change over five minutes, fan speeds, "Max fans 10 min" / "30 min" or the countdown with "Back to Auto" and "+10 min"; "Set speed…" opens the Cooling page), then 30 minutes of load and chip temperature
 - 📏 The menu bar item stays steady without wasting space: fixed-width digits, and each part keeps room for the widest value it showed in the last five minutes. Watts that keep crossing a digit hold one width; a value that has stayed short for five minutes takes only the room it needs. Time remaining is left out while there is no estimate (or one beyond 99 h); a Mac without a battery shows its system load
-- ⚙️ Settings page at the bottom of the sidebar (⌘,): what the menu bar shows, launch at login, °C or °F, and clearing the stored history
+- ⚙️ Settings page at the bottom of the sidebar (⌘,): what the menu bar shows (battery temperature included, off by default), launch at login, °C or °F, and clearing the stored history
 - 🚪 The Dock icon shows while a window is open and goes away when you close it, leaving the app in the menu bar; started at login, it opens straight into the menu bar
 - 💤 Keeps sampling from the menu bar after the window closes, at about 1.8 % of one core
 
@@ -72,7 +73,7 @@
 | <img src="docs/screenshots/ports.png" width="420"> | <img src="docs/screenshots/raw.png" width="420"> |
 | **Battery health** | **History** |
 | <img src="docs/screenshots/battery.png" width="420"> | <img src="docs/screenshots/history.png" width="420"> |
-| **Menu bar** | **Menu bar, light** |
+| **Menu bar panel, Boost** | **Menu bar panel, light** |
 | <img src="docs/screenshots/menubar.png" width="260"> | <img src="docs/screenshots/menubar-light.png" width="260"> |
 | **Settings** | |
 | <img src="docs/screenshots/settings.png" width="420"> | |
@@ -247,7 +248,7 @@ Three rules, defined in `Theme.swift`. Nothing else gets a color.
 - 🎨 **Color rules**: level and speed scales at every stop, interpolation and clamping, the speed hue sweep, speed tiers, battery thresholds, battery assisting, reading levels
 - ⭕ **Ring and budget bar**: inner ring scale, cap and visibility, the amber reversed ring, captions, and the Mac / Battery / Spare legend
 - 🔌 **Ports and stale data**: only live (registered) sources count as in use; controllers without an attached charger are never used for the contract, and there is no contract on battery
-- ⚙️ **Settings**: menu bar text for every option (signs, values near zero, missing readings, time, everything off), °C and °F conversion and the regional default, clearing history without touching PD events, a failed clear that reports the error and keeps the samples, the menu bar width history (grows at once, holds the widest value for five minutes, then shrinks to what is still recent; each part and format on its own, the battery symbol included) with no room beyond what was shown, a Mac without a battery, and which windows count as open for the Dock icon
+- ⚙️ **Settings**: menu bar text for every option (signs, values near zero, missing readings, time, battery temperature in °C and °F, everything off), the fan countdown in front in Boost and Manual even with everything off, the panel's wording (contract, chip change, countdown banner), °C and °F conversion and the regional default, clearing history without touching PD events, a failed clear that reports the error and keeps the samples, the menu bar width history (grows at once, holds the widest value for five minutes, then shrinks to what is still recent; each part and format on its own, the battery symbol included) with no room beyond what was shown, a Mac without a battery, and which windows count as open for the Dock icon
 - 📊 History downsampling, formatting and registry parsing
 
 ```bash

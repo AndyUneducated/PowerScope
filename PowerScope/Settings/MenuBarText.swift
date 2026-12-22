@@ -9,21 +9,47 @@ nonisolated struct MenuBarReading: Equatable {
     var minutesLeft: Int?
     /// False on a Mac without a battery, where charge and battery power mean nothing.
     var hasBattery = true
+    /// °C, the figure the app labels "Battery temperature".
+    var batteryTemperature: Double?
+    /// Set while PowerScope has the fans under its own control.
+    var fan: MenuBarFan?
 
     init(percent: Int, batteryW: Double?, systemLoadW: Double?, inputW: Double?, minutesLeft: Int?,
-         hasBattery: Bool = true) {
+         hasBattery: Bool = true, batteryTemperature: Double? = nil, fan: MenuBarFan? = nil) {
         self.percent = percent
         self.batteryW = batteryW
         self.systemLoadW = systemLoadW
         self.inputW = inputW
         self.minutesLeft = minutesLeft
         self.hasBattery = hasBattery
+        self.batteryTemperature = batteryTemperature
+        self.fan = fan
     }
 
-    @MainActor init(_ snapshot: BatterySnapshot) {
+    @MainActor init(_ snapshot: BatterySnapshot, fan: MenuBarFan? = nil) {
         self.init(percent: snapshot.percent, batteryW: snapshot.batteryPowerW, systemLoadW: snapshot.systemLoadW,
                   inputW: snapshot.inputPowerW, minutesLeft: snapshot.remainingMinutes,
-                  hasBattery: snapshot.hasBattery)
+                  hasBattery: snapshot.hasBattery, batteryTemperature: snapshot.temperature, fan: fan)
+    }
+}
+
+/// What PowerScope is doing with the fans, for the front of the menu bar text.
+nonisolated enum MenuBarFan: Equatable {
+    case boost(secondsLeft: Int)
+    case manual(percent: Int, secondsLeft: Int)
+}
+
+@MainActor extension MenuBarFan {
+    /// The fan controller's mode and time left, or nil in Automatic. Seconds round up, like
+    /// the Cooling page's countdown.
+    init?(mode: FanController.Mode, remaining: TimeInterval?) {
+        guard let remaining else { return nil }
+        let seconds = Int(max(0, remaining).rounded(.up))
+        switch mode {
+        case .automatic: return nil
+        case .boost: self = .boost(secondsLeft: seconds)
+        case let .manual(percent): self = .manual(percent: Int(percent.rounded()), secondsLeft: seconds)
+        }
     }
 }
 
@@ -32,6 +58,8 @@ nonisolated struct MenuBarOptions: Equatable {
     var power = MenuBarPower.battery
     var decimals = false
     var showTime = false
+    var showBatteryTemperature = false
+    var temperatureUnit = TemperatureUnit.celsius
 }
 
 /// One part of the menu bar text.
@@ -44,8 +72,9 @@ nonisolated struct MenuBarSegment: Equatable {
 }
 
 nonisolated enum MenuBarText {
-    /// The text beside the menu bar icon: percentage, power and time, each only when enabled.
-    /// Empty when everything is off, which leaves the icon alone.
+    /// The text beside the menu bar icon: percentage, power, time and battery temperature, each
+    /// only when enabled, after the fan state whenever PowerScope controls the fans. Empty when
+    /// everything is off and the fans are automatic, which leaves the icon alone.
     static func text(_ reading: MenuBarReading, _ options: MenuBarOptions, locale: Locale = .current) -> String {
         segments(reading, options, locale: locale).map(\.text).joined(separator: " ")
     }
@@ -54,6 +83,15 @@ nonisolated enum MenuBarText {
     /// show (calculating, full, charging paused).
     static func segments(_ reading: MenuBarReading, _ options: MenuBarOptions, locale: Locale = .current) -> [MenuBarSegment] {
         var parts: [MenuBarSegment] = []
+        // Always shown, whatever the options, so fans held at a speed are never hidden.
+        switch reading.fan {
+        case let .boost(seconds)?:
+            parts.append(MenuBarSegment(text: "Fans max \(countdown(seconds))", format: "fan"))
+        case let .manual(percent, seconds)?:
+            parts.append(MenuBarSegment(text: "Fans \(Format.number(Double(percent), digits: 0, unit: "%", locale: locale)) \(countdown(seconds))",
+                                        format: "fan"))
+        case nil: break
+        }
         if options.showPercent, reading.hasBattery {
             parts.append(MenuBarSegment(text: "\(reading.percent)%", format: "percent"))
         }
@@ -70,7 +108,17 @@ nonisolated enum MenuBarText {
         if options.showTime, let minutes = reading.minutesLeft, (0..<6000).contains(minutes) {
             parts.append(MenuBarSegment(text: "\(minutes / 60):" + String(format: "%02d", minutes % 60), format: "time"))
         }
+        if options.showBatteryTemperature, reading.hasBattery, let celsius = reading.batteryTemperature, celsius.isFinite {
+            parts.append(MenuBarSegment(text: Format.temperature(celsius, digits: 0, unit: options.temperatureUnit, locale: locale),
+                                        format: "temperature"))
+        }
         return parts
+    }
+
+    /// "8:42": minutes and seconds.
+    private static func countdown(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        return "\(s / 60):" + String(format: "%02d", s % 60)
     }
 
     /// Rounds first so a value that displays as zero never carries a sign.
