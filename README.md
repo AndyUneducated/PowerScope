@@ -73,7 +73,7 @@
 | <img src="docs/screenshots/ports.png" width="420"> | <img src="docs/screenshots/raw.png" width="420"> |
 | **Battery health** | **History** |
 | <img src="docs/screenshots/battery.png" width="420"> | <img src="docs/screenshots/history.png" width="420"> |
-| **Menu bar panel, Boost** | **Menu bar panel, light** |
+| **Menu bar panel** | **Menu bar panel, light** |
 | <img src="docs/screenshots/menubar.png" width="260"> | <img src="docs/screenshots/menubar-light.png" width="260"> |
 | **Settings** | |
 | <img src="docs/screenshots/settings.png" width="420"> | |

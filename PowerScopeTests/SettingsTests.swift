@@ -205,6 +205,25 @@ struct MenuBarPanelTextTests {
         #expect(manual.timeLeft == "52:10 left")
     }
 
+    @Test func budgetLegendNamesOnlyThePartsPresent() {
+        #expect(PanelText.budgetLegend(system: 45.24, battery: 15, locale: english).map(\.text) == ["Mac 45.2 W", "Battery 15.0 W"])
+        #expect(PanelText.budgetLegend(system: 45.24, battery: 15, locale: english).map(\.part) == [.mac, .battery])
+        // Not charging: only the Mac's share is drawn, so only it is named.
+        #expect(PanelText.budgetLegend(system: 121.4, battery: 0, locale: english).map(\.text) == ["Mac 121 W"])
+        #expect(PanelText.budgetLegend(system: 0, battery: 0.01, locale: english).isEmpty)
+    }
+
+    @MainActor @Test func chartCaptionNamesTheDashedLineOnlyWhenThereIsOne() {
+        #expect(PanelText.chartCaption(hasChipLine: true) == "Last 30 minutes · solid: load · dashed: chip temperature")
+        // A model not in SensorTable: no chip reading, only the hottest sensor. History then
+        // stores no chip temperature, so the chart has no dashed line to name.
+        var unknownModel = ThermalSnapshot()
+        unknownModel.hottestTemperature = 70
+        let hasChipLine = BatteryMonitor.thermalStats([unknownModel]).chip != nil
+        #expect(PanelText.chartCaption(hasChipLine: hasChipLine) == "Last 30 minutes · system load")
+        #expect(PanelText.chartAccessibilityLabel(hasChipLine: hasChipLine) == "System load over the last 30 minutes")
+    }
+
     @Test func normalizedLinesStayInside() {
         #expect(PanelText.normalized([], floor: 0) == [])
         let load = PanelText.normalized([0, 50, 100], floor: 0)

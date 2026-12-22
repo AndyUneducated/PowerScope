@@ -55,6 +55,13 @@
 			);
 			target = AA0000000000000000000023 /* PowerScopeFanHelper */;
 		};
+		AA000000000000000000002E /* Exceptions for "PowerScopeFanHelper" folder in "PowerScopeTests" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				local.powerscope.fanhelper.plist,
+			);
+			target = AA0000000000000000000012 /* PowerScopeTests */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -77,6 +84,7 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
 				AA000000000000000000002D /* Exceptions for "PowerScopeFanHelper" folder in "PowerScopeFanHelper" target */,
+				AA000000000000000000002E /* Exceptions for "PowerScopeFanHelper" folder in "PowerScopeTests" target */,
 			);
 			path = PowerScopeFanHelper;
 			sourceTree = "<group>";

@@ -162,9 +162,11 @@ struct HelperInstallerTests {
         }
     }
 
+    /// The helper's plist is copied into this test bundle (a membership exception in the
+    /// project), so the test reads nothing outside the bundle and needs no folder access.
     @Test func plistMatchesTheHelpersPlist() throws {
-        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let file = try Data(contentsOf: repo.appending(path: "PowerScopeFanHelper/local.powerscope.fanhelper.plist"))
+        let url = try #require(Bundle(for: TestBundleMarker.self).url(forResource: "local.powerscope.fanhelper", withExtension: "plist"))
+        let file = try Data(contentsOf: url)
         let expected = try PropertyListSerialization.propertyList(from: file, format: nil) as? NSDictionary
         let generated = try PropertyListSerialization.propertyList(from: Data(HelperInstaller.launchDaemonPlist.utf8), format: nil) as? NSDictionary
         #expect(expected != nil)
@@ -250,3 +252,6 @@ struct FanClientRecordTests {
         #expect(FanClientRecord.parse(path + "\n").map { $0.allows(peerPath: path, peerCDHash: hash) } == nil)
     }
 }
+
+/// Finds this test bundle's resources.
+private final class TestBundleMarker {}

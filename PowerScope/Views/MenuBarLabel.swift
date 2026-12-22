@@ -38,7 +38,10 @@ struct MenuBarLabel: View {
                 AppDelegate.openMainWindow = { openWindow(id: "main") }
                 #if DEBUG
                 if UserDefaults.standard.bool(forKey: "panelPreview") {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { openWindow(id: "panelPreview") }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        openWindow(id: "panelPreview")
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
                 }
                 #endif
             }

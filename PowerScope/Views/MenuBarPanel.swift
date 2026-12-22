@@ -32,20 +32,14 @@ struct MenuBarPanel: View {
             PanelCoolingSection(thermal: t, chipBefore: live ? chipFiveMinutesAgo(s.date) : nil,
                                 isVisible: live, unit: temperatureUnit, openCooling: openCooling)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(t.chipTemperature == nil && t.hottestTemperature == nil
-                     ? "Last 30 minutes · system load"
-                     : "Last 30 minutes · solid: load · dashed: chip temperature")
-                    .font(.caption).foregroundStyle(.secondary)
-                Group {
-                    if live {
-                        LoadAndChipChart()
-                    } else {
-                        Color.clear
-                    }
+            Group {
+                if live {
+                    LoadAndChipChart()
+                } else {
+                    Color.clear
                 }
-                .frame(height: 70)
             }
+            .frame(height: 88)
 
             Divider()
             HStack {
@@ -159,8 +153,24 @@ private struct PanelPowerSection: View {
                         caption: budget.map { "of \(Format.number($0.budget, digits: 0, unit: "W"))" } ?? "system load")
             if let budget {
                 budgetBar(budget)
+                budgetLegend(budget)
             }
         }
+    }
+
+    /// What the bar's parts are, in the Charging page's names and colors; parts at 0 W are left out.
+    private func budgetLegend(_ b: PowerBudget) -> some View {
+        HStack(spacing: 12) {
+            ForEach(PanelText.budgetLegend(system: b.system, battery: b.battery), id: \.text) { item in
+                HStack(spacing: 5) {
+                    Circle().fill(item.part == .mac ? Palette.system : Palette.battery).frame(width: 7, height: 7)
+                    Text(item.text).monospacedDigit()
+                }
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
     }
 
     /// The charger's budget: the Mac's share, then the battery's, the rest empty.
@@ -235,7 +245,8 @@ private struct PanelCoolingSection: View {
             PanelFigure(value: chip.map { Format.temperature($0, digits: 0, unit: unit) } ?? "—",
                         caption: PanelText.chipCaption(now: chip, before: chipBefore, unit: unit),
                         color: ReadingLevel.chipTemperature(chip).tone.foreground)
-            if fans.availability != .noFans, !t.fans.isEmpty {
+            // Back to Auto stays one click away while a mode runs, even if the fan readings drop out.
+            if fans.mode != .automatic || (fans.availability != .noFans && !t.fans.isEmpty) {
                 controls
             }
         }
@@ -328,20 +339,33 @@ private struct LoadAndChipChart: View {
         let chip = ChartData.points(from: raw, metric: .chipTemperature, start: start, end: end, maxBuckets: 120)
         let loadLine = PanelText.normalized(load.map(\.value), floor: 0)
         let chipLine = PanelText.normalized(chip.map(\.value), floor: nil)
+        // Models without a chip reading (not in `SensorTable`) store no chip history, so
+        // there is no dashed line and the caption and label must not promise one.
+        let hasChipLine = !chip.isEmpty
 
-        if load.isEmpty && chip.isEmpty {
-            Text("No history yet").font(.caption).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(PanelText.chartCaption(hasChipLine: hasChipLine))
+                .font(.caption).foregroundStyle(.secondary)
+            if load.isEmpty && chip.isEmpty {
+                Text("No history yet").font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                chart(load: Array(zip(load, loadLine)), chip: Array(zip(chip, chipLine)), start: start, end: end)
+                    .accessibilityLabel(PanelText.chartAccessibilityLabel(hasChipLine: hasChipLine))
+            }
+        }
+    }
+
+    private func chart(load: [(ChartPoint, Double)], chip: [(ChartPoint, Double)], start: Date, end: Date) -> some View {
             Chart {
-                ForEach(Array(zip(load, loadLine)), id: \.0.id) { p, y in
+                ForEach(load, id: \.0.id) { p, y in
                     LineMark(x: .value("Time", p.date), y: .value("Level", y),
                              series: .value("Series", "load#\(p.segment)"))
                         .foregroundStyle(Palette.system)
                         .lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round))
                         .interpolationMethod(.monotone)
                 }
-                ForEach(Array(zip(chip, chipLine)), id: \.0.id) { p, y in
+                ForEach(chip, id: \.0.id) { p, y in
                     LineMark(x: .value("Time", p.date), y: .value("Level", y),
                              series: .value("Series", "chip#\(p.segment)"))
                         .foregroundStyle(Palette.other)
@@ -359,8 +383,6 @@ private struct LoadAndChipChart: View {
                 }
             }
             .chartLegend(.hidden)
-            .accessibilityLabel("System load and chip temperature over the last 30 minutes")
-        }
     }
 }
 
@@ -381,6 +403,26 @@ nonisolated enum PanelText {
         if (value * 1).rounded() == value { return 0 }
         if (value * 10).rounded() == value * 10 { return 1 }
         return 2
+    }
+
+    /// "Mac 45.2 W · Battery 15.0 W" as items: the budget bar's coloured parts, with the
+    /// Charging page's names and its rounding. A part that rounds to 0 W is left out.
+    static func budgetLegend(system: Double, battery: Double, locale: Locale = .current) -> [(part: PowerBudget.Part, text: String)] {
+        func w(_ watts: Double) -> String { Format.number(watts, digits: watts >= 100 ? 0 : 1, unit: "W", locale: locale) }
+        var items: [(part: PowerBudget.Part, text: String)] = []
+        if system >= 0.05 { items.append((.mac, "Mac \(w(system))")) }
+        if battery >= 0.05 { items.append((.battery, "Battery \(w(battery))")) }
+        return items
+    }
+
+    /// The chart's caption: it names the dashed line only when there is one.
+    static func chartCaption(hasChipLine: Bool) -> String {
+        hasChipLine ? "Last 30 minutes · solid: load · dashed: chip temperature" : "Last 30 minutes · system load"
+    }
+
+    static func chartAccessibilityLabel(hasChipLine: Bool) -> String {
+        hasChipLine ? "System load and chip temperature over the last 30 minutes"
+                    : "System load over the last 30 minutes"
     }
 
     /// Short state for the battery figure's caption.
