@@ -46,15 +46,22 @@
 - 🔌 **Ports**: every physical USB-C and MagSafe input with the charger actually connected, and every port controller with what its source offers, EPR support, request and power budget; cached entries from a disconnected charger are shown as not connected
 - 🚀 **Charging speed**: judged by measured battery power (fast ≥ 30 W, very fast ≥ 60 W), not by the `IsCharging` flag
 
+### 🌡️ Cooling
+- 🧠 **Chip temperature**: the average of the CPU and GPU die sensors, with the hottest sensor beside it. Sensor tables are model-specific and undocumented; only `Mac17,6` (M5 Max MacBook Pro) has one so far. Other Macs show "Chip (hottest)", the highest of the CPU/GPU die-sensor groups (`Tp`, `Tg`, `Te`, `Tf`, without known fixed setpoints such as `Tf06`/`Tf16`/`TCMb`)
+- 🌀 **Fans**: speed of each fan against its own minimum and maximum
+- 🎛️ **Fan control**: Automatic, Manual (a speed for up to an hour) or Boost (full speed for 10 or 30 minutes, "+10 min" up to an hour); see [Fan control](#-fan-control)
+- 🔎 **Sensors**: CPU and GPU averages, hottest sensor, battery sensors; "All sensors" opens Raw Data on the full temperature list
+- 📈 **Last hour**: chip temperature and fan speed charts (on Macs with a battery, which is where history is recorded; the fan chart only on Macs with fans)
+
 ### 📈 History
 - ⏱️ Readings every **1 s**, stored per **5 s window** with average, minimum and maximum
 - 🗓️ Kept for **7 days** in SwiftData, together with the PD event log
-- 📊 Charts for power, current, battery voltage, input voltage (with the negotiated contract), charge and battery temperature
+- 📊 Charts for power, current, battery voltage, input voltage (with the negotiated contract), charge, battery temperature, chip temperature and fan speed
 - 🕳️ Periods when the app was not running show as gaps, not as straight lines
 - 📤 **CSV export** of the full history and the PD event log (File ▸ Export, or the History page)
 
 ### 🧭 App
-- 🪟 Main window with Overview, Charging, History, Battery Health and Raw Data pages
+- 🪟 Main window with Overview, Charging, Cooling, History, Battery Health and Raw Data pages
 - 📍 Menu bar item with live power by default (battery power, system load or input power), optional percentage, time remaining and battery temperature. While PowerScope holds the fans, the item starts with the countdown ("Fans max 8:42", "Fans 60 % 52:10") whatever the options, so the fans are never left fast without a sign
 - 🧭 Menu bar panel in three sections: Power (system load against the charger's budget), Battery (charge, state, health, cycles, temperature) and Cooling (chip temperature and its change over five minutes, fan speeds, "Max fans 10 min" / "30 min" or the countdown with "Back to Auto" and "+10 min"; "Set speed…" opens the Cooling page), then 30 minutes of load and chip temperature
 - 📏 The menu bar item stays steady without wasting space: fixed-width digits, and each part keeps room for the widest value it showed in the last five minutes. Watts that keep crossing a digit hold one width; a value that has stayed short for five minutes takes only the room it needs. Time remaining is left out while there is no estimate (or one beyond 99 h); a Mac without a battery shows its system load
@@ -230,12 +237,13 @@ Three rules, defined in `Theme.swift`. Nothing else gets a color.
 - 📥 One full read costs under 1 ms; reading only selected keys would save about 0.07 ms and lose the single-instant snapshot
 - 💤 SwiftUI keeps closed windows and the menu bar panel alive, so views stop observing data while hidden
 - 🗃️ The Raw Data list is built only while that page is open
+- 🌡️ Chip temperatures and fans are read every second only while the Cooling page, the open menu bar panel or Raw Data shows them, or a fan mode runs; otherwise every 5 s, for the history. On `Mac17,6` one read takes ~7 ms; on Macs without a sensor table only the die-sensor groups are read (~27 ms instead of ~70 ms for every temperature key)
 - 📏 Measured on the Release build: **~1.8 %** of one core in the background, **~2.8 %** with the main window open
 
 ---
 
 ## 🧪 Tests
-117 Swift Testing tests in `PowerScopeTests/`, run on every push by [GitHub Actions](https://github.com/AndyUneducated/PowerScope/actions/workflows/ci.yml). They replay PD data captured from a real Mac with Apple's 140 W adapter over three cables:
+239 Swift Testing tests in `PowerScopeTests/`, run on every push by [GitHub Actions](https://github.com/AndyUneducated/PowerScope/actions/workflows/ci.yml). They replay PD data captured from a real Mac with Apple's 140 W adapter over three cables:
 - 🔬 **Decoding**: 60 W, 94 W and 140 W PDOs, EPR AVS, PPS, source flags, EPR positions, RDOs
 - 🧭 **Contract resolution**: stale RDO, RDO catching up, 5 V fallback, stale power budget, PMU vs selection, AVS, PPS, RDO-only
 - 🚨 **Event detection**: counter deltas, counter resets, new ports, contract transitions, current appearing, the 60 s fold window
@@ -254,6 +262,38 @@ Three rules, defined in `Theme.swift`. Nothing else gets a color.
 ```bash
 xcodebuild test -project PowerScope.xcodeproj -scheme PowerScope -destination 'platform=macOS'
 ```
+
+---
+
+## 🌀 Fan control
+
+Reading temperatures and fans needs no password. Setting the fan speed does: macOS only lets root write to the SMC, so PowerScope installs a small root helper the first time you click **Enable fan control…** (Cooling page or Settings). macOS asks for an administrator password; PowerScope never sees it.
+
+**What gets installed**
+- 🧩 `/Library/PrivilegedHelperTools/local.powerscope.fanhelper`: the helper, a root LaunchDaemon that only writes fan speeds and hands the fans back to macOS
+- 📄 `/Library/LaunchDaemons/local.powerscope.fanhelper.plist`: starts it at boot and keeps it running
+- 🔐 `/Library/PrivilegedHelperTools/local.powerscope.fanhelper.client`: the one PowerScope executable allowed to talk to the helper (its path and its code signature's cdhash)
+- 🧪 `/Library/PrivilegedHelperTools/local.powerscope.fanhelper.method`: the write method the helper's self-test found to work on this Mac
+
+**Trust.** The helper accepts connections only from the PowerScope executable recorded at install, matched by path *and* cdhash. Every PowerScope update changes the cdhash, so after an update the Cooling page and Settings show **Update fan control…** and macOS asks for the administrator password again. Until then fan control is unavailable; reading is not affected.
+
+**Control always goes back to macOS** (Automatic) by itself:
+- ⏲️ when the time is up (a manual speed or Boost never runs longer than an hour),
+- 💓 when PowerScope stops sending its heartbeat for 10 s (it quit, crashed or hangs); quitting PowerScope normally hands the fans back right away,
+- 🔥 below full speed, when the chip stays at 95 °C or more for 10 s, or its temperature cannot be read for 10 s,
+- 💤 when the Mac goes to sleep, and again on wake,
+- 🔄 when the helper starts (boot, or a restart after a crash) and when it is stopped.
+
+The startup and wake reverts put **every** fan back to automatic, so they also undo a manual setting made by another fan app.
+
+**Requirements.** Apple Silicon, and PowerScope in `/Applications` (the helper is installed from the app bundle, and only a copy there may install it). On a Mac where no write method works, the self-test fails, the Mac is marked "not supported" and the helper is removed again.
+
+**Removing it.** Settings ▸ Fan control ▸ **Remove…** returns the fans to automatic and deletes the files above (admin password again). By hand:
+```bash
+sudo launchctl bootout system/local.powerscope.fanhelper
+sudo rm -f /Library/PrivilegedHelperTools/local.powerscope.fanhelper /Library/PrivilegedHelperTools/local.powerscope.fanhelper.client /Library/PrivilegedHelperTools/local.powerscope.fanhelper.method /Library/LaunchDaemons/local.powerscope.fanhelper.plist
+```
+Stopping the helper (`bootout`) returns the fans to automatic before it exits.
 
 ---
 
