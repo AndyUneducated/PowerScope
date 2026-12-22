@@ -150,9 +150,20 @@ nonisolated enum HelperInstaller {
     /// and that CodeDirectory must have `cdhash`. (`codesign -d` only displays the hash and would
     /// pass a byte-patched binary.) On failure the staged file is removed and the script exits 3
     /// with `helperChangedMarker`. `cdhash` must already be validated hex.
+    ///
+    /// Only the `nativeArchitecture` slice is checked: a Release build is universal, each slice
+    /// has its own cdhash, and `cdhash(ofFileAt:)` pins that slice, the one launchd runs here.
     static func verifyLine(cdhash: String) -> String {
-        "/usr/bin/codesign --verify --strict -R \(shellQuote("=cdhash H\"" + cdhash + "\"")) \"$STAGE\""
+        "/usr/bin/codesign --verify --strict --arch \(nativeArchitecture) -R \(shellQuote("=cdhash H\"" + cdhash + "\"")) \"$STAGE\""
             + " || { /bin/rm -f \"$STAGE\"; echo \(helperChangedMarker) >&2; exit 3; }"
+    }
+
+    /// The architecture launchd runs the helper as on this Mac: `arm64` on Apple silicon, even
+    /// when PowerScope itself runs under Rosetta; otherwise `x86_64`. Only ever one of the two.
+    static var nativeArchitecture: String {
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        return sysctlbyname("hw.optional.arm64", &value, &size, nil, 0) == 0 && value == 1 ? "arm64" : "x86_64"
     }
 
     // MARK: Code identity
@@ -164,10 +175,11 @@ nonisolated enum HelperInstaller {
         return cdhash(unsafeBitCast(code, to: SecStaticCode.self))
     }
 
-    /// The cdhash of the code at `path` (the slice for this Mac's architecture, as `codesign` shows).
+    /// The cdhash of the code at `path`: its `nativeArchitecture` slice, the one `verifyLine` checks.
     static func cdhash(ofFileAt path: String) -> String? {
         var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess,
+        let attributes = [kSecCodeAttributeArchitecture as String: nativeArchitecture] as CFDictionary
+        guard SecStaticCodeCreateWithPathAndAttributes(URL(fileURLWithPath: path) as CFURL, [], attributes, &code) == errSecSuccess,
               let code else { return nil }
         return cdhash(code)
     }

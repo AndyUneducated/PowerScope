@@ -44,7 +44,8 @@ struct HelperInstallerTests {
         func index(_ prefix: String) -> Int? { lines.firstIndex { $0.hasPrefix(prefix) } }
         #expect(lines.contains("STAGE=$(/usr/bin/mktemp /Library/PrivilegedHelperTools/.local.powerscope.fanhelper.XXXXXX)"))
         #expect(lines.contains("/usr/bin/install -o root -g wheel -m 0700 '\(helperSource)' \"$STAGE\""))
-        #expect(lines.contains("/usr/bin/codesign --verify --strict -R '=cdhash H\"\(helperHash)\"' \"$STAGE\" || { /bin/rm -f \"$STAGE\"; echo POWERSCOPE_HELPER_CHANGED >&2; exit 3; }"))
+        #expect(lines.contains("/usr/bin/codesign --verify --strict --arch \(HelperInstaller.nativeArchitecture) -R '=cdhash H\"\(helperHash)\"' \"$STAGE\" || { /bin/rm -f \"$STAGE\"; echo POWERSCOPE_HELPER_CHANGED >&2; exit 3; }"))
+        #expect(["arm64", "x86_64"].contains(HelperInstaller.nativeArchitecture))
         #expect(lines.contains("/bin/chmod 0755 \"$STAGE\""))
         #expect(lines.contains("/bin/mv -f \"$STAGE\" '/Library/PrivilegedHelperTools/local.powerscope.fanhelper'"))
         #expect(!script.contains("codesign -d"))
@@ -123,6 +124,29 @@ struct HelperInstallerTests {
         let wrong = try verify(other, hash: String(repeating: "0", count: 40))
         #expect(wrong.status == 3)
         #expect(wrong.err.contains(HelperInstaller.helperChangedMarker))
+    }
+
+    /// A Release build is universal (arm64 + x86_64), and each slice has its own cdhash. The app
+    /// pins the slice this Mac runs, so the root script must check that slice only; checking
+    /// every slice against one hash failed every install of a universal build.
+    @Test func verifyLineAcceptsUniversalBinary() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "universal-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appending(path: "t.c").path, binary = dir.appending(path: "t").path
+        try "int main(void) { return 0; }\n".write(toFile: source, atomically: true, encoding: .utf8)
+        let built = try run("/usr/bin/xcrun", ["clang", "-arch", "arm64", "-arch", "x86_64", "-o", binary, source])
+        try #require(built.status == 0, "\(built.err)")
+        let signed = try run("/usr/bin/codesign", ["-s", "-", "-f", "-o", "runtime", binary])
+        try #require(signed.status == 0, "\(signed.err)")
+        let archs = try run("/usr/bin/lipo", ["-archs", binary])
+        try #require(archs.out.contains("arm64") && archs.out.contains("x86_64"))
+
+        let expected = try #require(HelperInstaller.cdhash(ofFileAt: binary))
+        let result = try run("/bin/sh", ["-c", "STAGE=\(HelperInstaller.shellQuote(binary)); "
+                                         + HelperInstaller.verifyLine(cdhash: expected) + "; echo ok"])
+        #expect(result.out == "ok\n", "\(result.err)")
+        #expect(result.status == 0)
     }
 
     /// File offset of the code signature (`LC_CODE_SIGNATURE` dataoff) in a thin 64-bit Mach-O.
