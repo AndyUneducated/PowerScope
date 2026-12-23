@@ -99,6 +99,7 @@ private struct FanControlSettingsRow: View {
 
     private var status: String {
         switch fans.availability {
+        case .checking: "Checking…"
         case .installed: "On"
         case .notInstalled: "Off"
         case .needsUpdate: "Needs update"
@@ -130,6 +131,8 @@ private struct FanControlSettingsRow: View {
                 }
             }
         }
+        // The helper may have been removed, replaced or restarted since the last look.
+        .onAppear { fans.refresh() }
         if fans.availability != .noFans {
             Text("Lets PowerScope set the fan speed from the Cooling page. Installs a small helper that runs as root; macOS asks for an administrator password. Control always returns to macOS after at most an hour, on sleep, when the chip gets too hot, or if PowerScope quits.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -137,7 +140,8 @@ private struct FanControlSettingsRow: View {
         if let blocker = fans.installBlocker, fans.availability != .installed, fans.availability != .noFans {
             Text(blocker).font(.caption)
         }
-        if let message = fans.message {
+        // In Unsupported the status above already says it.
+        if let message = FanUI.extraMessage(fans.message) {
             Text(message).font(.caption).foregroundStyle(Tone.critical.foreground)
         }
     }

@@ -28,16 +28,17 @@ struct CoolingPage<Controls: View>: View {
         let t = monitor.thermal
         PageScroll {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12)], spacing: 12) {
-                if let chip = t.chipTemperature {
+                let chip = FanUI.chipFigure(t)
+                if t.chipTemperature != nil {
                     SummaryCard(title: "Chip", symbol: "cpu",
-                                value: Format.number(temperatureUnit.convert(chip), digits: 0), unit: temperatureUnit.symbol,
+                                value: Format.number(chip.celsius.map(temperatureUnit.convert), digits: 0), unit: temperatureUnit.symbol,
                                 caption: "Hottest sensor \(temp(t.hottestTemperature))",
-                                tone: ReadingLevel.chipTemperature(chip).tone)
+                                tone: chip.level.tone)
                 } else {
                     SummaryCard(title: "Chip (hottest)", symbol: "cpu",
-                                value: Format.number(t.hottestTemperature.map(temperatureUnit.convert), digits: 0), unit: temperatureUnit.symbol,
-                                caption: "Highest of all sensors",
-                                tone: ReadingLevel.chipTemperature(t.hottestTemperature).tone)
+                                value: Format.number(chip.celsius.map(temperatureUnit.convert), digits: 0), unit: temperatureUnit.symbol,
+                                caption: "Highest CPU/GPU sensor",
+                                tone: chip.level.tone)
                 }
                 SummaryCard(title: "Battery temperature", symbol: "thermometer.medium",
                             value: Format.number(s.temperature.map(temperatureUnit.convert), digits: 1), unit: temperatureUnit.symbol,
@@ -81,7 +82,7 @@ struct CoolingPage<Controls: View>: View {
                             InfoRow(label: "GPU, average", value: temp(t.gpuAverage))
                         }
                         InfoRow(label: "Hottest sensor", value: temp(t.hottestTemperature),
-                                valueColor: ReadingLevel.chipTemperature(t.hottestTemperature).tone.foreground)
+                                valueColor: ReadingLevel.hottestTemperature(t.hottestTemperature).tone.foreground)
                         InfoRow(label: "Battery, \(t.batteryTemperatures.count) sensor\(t.batteryTemperatures.count == 1 ? "" : "s")",
                                 value: range(t.batteryTemperatures))
                     }
@@ -89,11 +90,16 @@ struct CoolingPage<Controls: View>: View {
                         .buttonStyle(.link)
                 }
                 // History is recorded only on Macs with a battery (it is stored with the
-                // battery samples), so a desktop Mac would show empty charts forever.
-                if s.hasBattery {
+                // battery samples), so a desktop Mac would show empty charts forever. The same
+                // goes for the chip chart on a model without a sensor table, where no chip
+                // temperature is recorded.
+                let chipHistory = FanUI.showsChipHistory(hasChipReading: FanUI.modelHasChipReading, hasBattery: s.hasBattery)
+                if s.hasBattery, chipHistory || !t.fans.isEmpty {
                     Card(title: "Last hour", symbol: "chart.xyaxis.line") {
-                        Text("Chip temperature").font(.caption).foregroundStyle(.secondary)
-                        HistoryChart(metric: .chipTemperature, range: .hour, compact: true).frame(height: 110)
+                        if chipHistory {
+                            Text("Chip temperature").font(.caption).foregroundStyle(.secondary)
+                            HistoryChart(metric: .chipTemperature, range: .hour, compact: true).frame(height: 110)
+                        }
                         if !t.fans.isEmpty {
                             Text("Fan speed").font(.caption).foregroundStyle(.secondary)
                             HistoryChart(metric: .fanSpeed, range: .hour, compact: true).frame(height: 110)
@@ -112,8 +118,8 @@ extension CoolingPage where Controls == FanControls {
     init() { self.init { FanControls() } }
 }
 
-/// The fan control part of the Fans card (mockup B): Automatic / Manual / Boost, or the button
-/// that installs the helper.
+/// The fan control part of the Fans card: Automatic / Manual / Boost, or the button that
+/// installs the helper.
 struct FanControls: View {
     @Environment(FanController.self) private var fans
     @Environment(BatteryMonitor.self) private var monitor
@@ -154,6 +160,8 @@ struct FanControls: View {
             switch fans.mode != .automatic ? .installed : fans.availability {
             case .noFans:
                 EmptyView()
+            case .checking:
+                Text("Checking fan control…").font(.callout).foregroundStyle(.secondary)
             case .unsupported:
                 Label(fans.canRemove ? FanController.unsupportedRemoveMessage : FanController.unsupportedMessage,
                       systemImage: "fan.slash")
@@ -167,21 +175,23 @@ struct FanControls: View {
             case .installed:
                 controls(thermal)
             }
-            if fans.isBusy {
+            if let busy = fans.busy {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Setting up fan control. Checking the fans takes about half a minute.")
-                        .foregroundStyle(.secondary)
+                    Text(FanUI.busyText(busy)).foregroundStyle(.secondary)
                 }
                 .font(.callout)
             }
             // In Unsupported the label above already says it; other messages (a failed removal) still show.
-            if let message = fans.message, message != FanController.unsupportedMessage,
-               message != FanController.unsupportedRemoveMessage {
+            if let message = FanUI.extraMessage(fans.message) {
                 Text(message).font(.callout).foregroundStyle(Tone.critical.foreground)
             }
         }
-        .onAppear { if case let .manual(p) = fans.mode { draft = p } }
+        .onAppear {
+            if case let .manual(p) = fans.mode { draft = p }
+            // The helper may have been removed, replaced or restarted since the last look.
+            fans.refresh()
+        }
         .onChange(of: fans.mode) { _, mode in
             if case let .manual(p) = mode { draft = p }
         }
@@ -191,7 +201,7 @@ struct FanControls: View {
         let update = fans.availability == .needsUpdate
         let blocker = fans.installBlocker
         Text(update
-             ? "The fan helper needs to be updated before PowerScope can control the fans."
+             ? "The fan helper is not answering or needs to be updated before PowerScope can control the fans."
              : "Fan control needs a small helper that runs as root. macOS asks for an administrator password once.")
             .font(.callout).foregroundStyle(.secondary)
         if let blocker {
@@ -204,19 +214,23 @@ struct FanControls: View {
     }
 
     @ViewBuilder private func controls(_ thermal: ThermalSnapshot) -> some View {
-        let noChip = thermal.chipTemperature == nil
+        // Without a chip reading the helper refuses Manual by design, so it is not offered
+        // (a disabled segment of a segmented picker stays clickable on macOS).
+        let offersManual = FanUI.offersManual(hasChipReading: FanUI.modelHasChipReading, mode: fans.mode)
         VStack(alignment: .leading, spacing: 4) {
             Picker("Fan mode", selection: segment) {
                 Text("Automatic").tag(Segment.automatic)
-                Text("Manual").tag(Segment.manual).disabled(noChip)
+                if offersManual {
+                    Text("Manual").tag(Segment.manual)
+                }
                 Text("Boost").tag(Segment.boost)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
             .disabled(fans.isBusy)
-            if noChip {
-                Text("Needs a chip temperature reading on this Mac")
+            if !offersManual {
+                Text(FanUI.manualUnavailableText)
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

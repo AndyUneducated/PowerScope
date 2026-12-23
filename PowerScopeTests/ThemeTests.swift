@@ -67,6 +67,16 @@ struct ThemeTests {
         #expect(ReadingLevel.chipTemperature(nil) == .normal)
     }
 
+    /// The hottest single sensor sits near 99 °C under any heavy load, so the average's
+    /// thresholds would turn it red in ordinary use.
+    @Test func hottestSensorLevels() {
+        #expect(ReadingLevel.hottestTemperature(99.6) == .normal)
+        #expect(ReadingLevel.hottestTemperature(100) == .attention)
+        #expect(ReadingLevel.hottestTemperature(104.9) == .attention)
+        #expect(ReadingLevel.hottestTemperature(105) == .critical)
+        #expect(ReadingLevel.hottestTemperature(nil) == .normal)
+    }
+
     @Test func readingLevels() {
         #expect(ReadingLevel.temperature(35) == .normal)
         #expect(ReadingLevel.temperature(41) == .attention)

@@ -48,6 +48,9 @@ nonisolated private final class ResumeOnce<T: Sendable>: @unchecked Sendable {
 final class XPCFanHelperClient: FanHelperClient {
     var onDisconnect: (() -> Void)?
     private var connection: NSXPCConnection?
+    /// Counts the connections opened. A dropped connection is told apart from its replacement
+    /// by this number, not by its address, which a freed connection can share with a new one.
+    private var serial = 0
     private let machServiceName: String
 
     init(machServiceName: String = FanHelperProtocol.machServiceName) {
@@ -62,7 +65,8 @@ final class XPCFanHelperClient: FanHelperClient {
         if let connection { return connection }
         let c = NSXPCConnection(machServiceName: machServiceName, options: .privileged)
         c.remoteObjectInterface = NSXPCInterface(with: FanHelperXPC.self)
-        let id = ObjectIdentifier(c)
+        serial += 1
+        let id = serial
         let dropped: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in self?.dropped(id) }
         }
@@ -73,9 +77,9 @@ final class XPCFanHelperClient: FanHelperClient {
         return c
     }
 
-    private func dropped(_ id: ObjectIdentifier) {
+    private func dropped(_ id: Int) {
         // A connection we already let go of (`reset`) is not news.
-        guard let connection, ObjectIdentifier(connection) == id else { return }
+        guard let connection, serial == id else { return }
         self.connection = nil
         connection.invalidate()
         onDisconnect?()

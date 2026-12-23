@@ -19,6 +19,12 @@ private final class FakeHelper: FanHelperClient {
                                        percent: nil, until: nil, lastRevert: nil, writeMethod: "plain")
     /// Status calls throw (helper unreachable).
     var unreachable = false
+    /// The next this many status calls throw (a helper that is slow to start).
+    var statusFailures = 0
+    /// Runs inside the next `status` call only, before it answers.
+    var duringStatus: (() -> Void)?
+    /// What `setAutomatic` answers (nil = done).
+    var automaticReply: String?
     /// What `setManual` answers (nil = accepted).
     var manualReply: String?
     var selfTestReply: String? = "plain"
@@ -34,8 +40,8 @@ private final class FakeHelper: FanHelperClient {
         calls.append(.setAutomatic)
         if let setAutomaticDelay { try? await Task.sleep(for: setAutomaticDelay) }
         if unreachable { throw Unreachable() }
-        helperStatus.mode = "automatic"
-        return nil
+        if automaticReply == nil { helperStatus.mode = "automatic" }
+        return automaticReply
     }
 
     func setManual(percent: Double, seconds: Double) async throws -> String? {
@@ -48,7 +54,15 @@ private final class FakeHelper: FanHelperClient {
     func status() async throws -> FanHelperStatus {
         calls.append(.status)
         if unreachable { throw Unreachable() }
-        return helperStatus
+        if statusFailures > 0 {
+            statusFailures -= 1
+            throw Unreachable()
+        }
+        let hook = duringStatus
+        duringStatus = nil
+        let answer = helperStatus
+        hook?()
+        return answer
     }
 
     func heartbeat() { calls.append(.heartbeat) }
@@ -72,12 +86,20 @@ private final class FakeRunner: PrivilegedRunner {
     var installError: FanControlError?
     /// Thrown by the uninstall script (nothing is removed).
     var uninstallError: FanControlError?
+    /// What is on disk after an install script that failed half-way (nil = unchanged).
+    var installedAfterFailedInstall: Bool?
+    /// Runs at the start of every script.
+    var onRun: (() -> Void)?
     init(installed: Bool) { self.installed = installed }
 
     func run(shellScript: String) async throws {
         scripts.append(shellScript)
+        onRun?()
         let installing = shellScript.contains("bootstrap")
-        if installing, let installError { throw installError }
+        if installing, let installError {
+            if let installedAfterFailedInstall { installed = installedAfterFailedInstall }
+            throw installError
+        }
         if !installing, let uninstallError { throw uninstallError }
         installed = installing
     }
@@ -106,18 +128,19 @@ struct FanControllerTests {
     private func make(_ helper: FakeHelper, installed: Bool = true, clock: Clock? = nil,
                       executable: String = "/Applications/PowerScope.app/Contents/MacOS/PowerScope",
                       runner: FakeRunner? = nil, hasFans: Bool = true,
-                      activity: FakeActivity = FakeActivity()) async -> (FanController, FakeRunner) {
+                      activity: FakeActivity = FakeActivity(), defaults: UserDefaults? = nil,
+                      start: Bool = true, onHasFans: (() -> Void)? = nil) async -> (FanController, FakeRunner) {
         let clock = clock ?? Clock(t0)
         let runner = runner ?? FakeRunner(installed: installed)
-        let defaults = UserDefaults(suiteName: "FanControllerTests-\(UUID().uuidString)")!
+        let defaults = defaults ?? UserDefaults(suiteName: "FanControllerTests-\(UUID().uuidString)")!
         let c = FanController(client: helper, runner: runner,
-                              isInstalled: { runner.installed }, hasFans: { hasFans },
+                              isInstalled: { runner.installed }, hasFans: { onHasFans?(); return hasFans },
                               executablePath: executable,
                               embeddedHelperPath: "/Applications/PowerScope.app/Contents/Library/LaunchServices/local.powerscope.fanhelper",
                               defaults: defaults, now: { clock.now }, sleep: { _ in }, autoHeartbeat: false,
                               selfCDHash: { Self.appHash }, fileCDHash: { _ in Self.helperHash },
                               activity: activity)
-        await c.start()
+        if start { await c.start() }
         return (c, runner)
     }
 
@@ -653,5 +676,373 @@ struct FanControllerTests {
         #expect(FanUI.settingsButtons(.notInstalled, canRemove: false) == [.enable])
         #expect(FanUI.settingsButtons(.unsupported, canRemove: true) == [.remove])
         #expect(FanUI.settingsButtons(.unsupported, canRemove: false) == [.enable])
+    }
+
+    // MARK: Review before 1.6.0
+
+    private func statusCalls(_ helper: FakeHelper) -> Int { helper.calls.filter { $0 == .status }.count }
+
+    /// I3: nothing is claimed before the helper has been asked.
+    @Test func availabilityIsCheckingBeforeTheFirstAnswer() async {
+        let (c, _) = await make(FakeHelper(), start: false)
+        #expect(c.availability == .checking)
+        #expect(FanUI.settingsButtons(.checking, canRemove: true) == [])
+        c.boost(minutes: 10)
+        #expect(c.mode == .automatic)
+        await c.start()
+        #expect(c.availability == .installed)
+    }
+
+    /// I3: a helper that is slow to answer at launch is asked again instead of being shown as
+    /// needing an update (which costs an admin password) for the whole run.
+    @Test func launchCheckIsRetriedAfterATransientFailure() async {
+        let helper = FakeHelper()
+        helper.statusFailures = 2
+        helper.helperStatus.lastRevert = RevertReason.noHeartbeat.rawValue
+        let (c, _) = await make(helper)
+        #expect(c.availability == .installed)
+        #expect(statusCalls(helper) == 3)
+        #expect(c.lastRevertReason == .noHeartbeat)
+    }
+
+    /// I3: the retries end; a helper that never answers needs an update.
+    @Test func launchCheckGivesUpAfterItsRetries() async {
+        let helper = FakeHelper()
+        helper.unreachable = true
+        let (c, _) = await make(helper)
+        #expect(c.availability == .needsUpdate)
+        #expect(statusCalls(helper) == 1 + FanController.launchRetryDelays.count)
+    }
+
+    /// I3: a helper that stops answering mid-session must not leave the controls up with Boost
+    /// failing every time; when it is back, a new look finds it.
+    @Test func helperLostMidSessionIsNoticedAndFoundAgain() async {
+        let helper = FakeHelper()
+        let (c, _) = await make(helper)
+        #expect(c.availability == .installed)
+        helper.unreachable = true
+        c.boost(minutes: 10)
+        await c.settle()
+        #expect(c.mode == .automatic)
+        #expect(c.message == FanController.notAnsweringMessage)
+        #expect(c.availability == .needsUpdate)
+
+        helper.unreachable = false
+        c.refresh()
+        await c.settle()
+        #expect(c.availability == .installed)
+        c.boost(minutes: 10)
+        await c.settle()
+        #expect(c.mode == .boost)
+    }
+
+    /// I3: a lost connection that cannot be reopened is a failed check too.
+    @Test func lostConnectionThatStaysLostNeedsUpdate() async {
+        let helper = FakeHelper()
+        let (c, _) = await make(helper)
+        c.boost(minutes: 10)
+        await c.settle()
+        helper.unreachable = true
+        helper.onDisconnect?()
+        await c.settle()
+        #expect(c.mode == .automatic)
+        #expect(c.availability == .needsUpdate)
+    }
+
+    /// I3: a look while the page or panel appears follows what is on disk and what the helper says.
+    @Test func refreshFollowsTheHelper() async {
+        let helper = FakeHelper()
+        let runner = FakeRunner(installed: true)
+        let (c, _) = await make(helper, runner: runner)
+        #expect(c.availability == .installed)
+
+        // One failed answer is tried again on a fresh connection before it counts.
+        helper.statusFailures = 1
+        helper.calls.removeAll()
+        c.refresh()
+        await c.settle()
+        #expect(helper.calls == [.status, .reset, .status])
+        #expect(c.availability == .installed)
+
+        helper.unreachable = true
+        c.refresh()
+        await c.settle()
+        #expect(c.availability == .needsUpdate)
+
+        // Removed by hand (or by another copy of the app).
+        runner.installed = false
+        c.refresh()
+        await c.settle()
+        #expect(c.availability == .notInstalled)
+    }
+
+    /// I3: looking again must not bring back a revert reason the user has already dismissed,
+    /// and does nothing while a mode runs.
+    @Test func refreshKeepsWhatTheUserSees() async {
+        let helper = FakeHelper()
+        let (c, _) = await make(helper)
+        c.boost(minutes: 10)
+        await c.settle()
+        helper.calls.removeAll()
+        c.refresh()
+        await c.settle()
+        #expect(helper.calls.isEmpty)
+        #expect(c.mode == .boost)
+
+        helper.helperStatus.mode = "automatic"
+        helper.helperStatus.lastRevert = RevertReason.expired.rawValue
+        await c.pulse()
+        #expect(c.lastRevertReason == .expired)
+        c.setAutomatic()
+        await c.settle()
+        #expect(c.lastRevertReason == nil)
+        c.refresh()
+        await c.settle()
+        #expect(c.lastRevertReason == nil)
+        #expect(c.availability == .installed)
+    }
+
+    /// I3: "Update…" after a check that failed for a passing reason asks for no password.
+    @Test func installSkipsThePasswordWhenTheHelperAnswersAfterAll() async throws {
+        let helper = FakeHelper()
+        helper.statusFailures = 1 + FanController.launchRetryDelays.count
+        let (c, runner) = await make(helper)
+        #expect(c.availability == .needsUpdate)
+        try await c.install()
+        #expect(runner.scripts.isEmpty)
+        #expect(!helper.calls.contains(.selfTest))
+        #expect(c.availability == .installed)
+        #expect(!c.isBusy)
+    }
+
+    /// I3: an install script that fails after unloading the old helper must not leave the UI
+    /// saying what it said before.
+    @Test func failedInstallScriptLooksAtWhatIsLeft() async {
+        let helper = FakeHelper()
+        helper.helperStatus.version = FanHelperProtocol.version + 1
+        let runner = FakeRunner(installed: true)
+        runner.installError = .failed("launchctl: bootstrap failed")
+        runner.installedAfterFailedInstall = false
+        let (c, _) = await make(helper, runner: runner)
+        #expect(c.availability == .needsUpdate)
+        await #expect(throws: FanControlError.self) { try await c.install() }
+        #expect(c.availability == .notInstalled)
+        #expect(c.message == "Fan control could not be installed. launchctl: bootstrap failed")
+    }
+
+    /// M1: a request still in the queue when the app goes back to Automatic is dropped.
+    @Test func queuedRequestIsDroppedOnceTheHelperHasReverted() async {
+        let helper = FakeHelper()
+        let (c, _) = await make(helper)
+        c.boost(minutes: 10)
+        await c.settle()
+        // The helper has just expired the mode; the check that finds out is in the queue
+        // when the user clicks "+10 min".
+        helper.helperStatus.mode = "automatic"
+        helper.helperStatus.lastRevert = RevertReason.expired.rawValue
+        helper.onDisconnect?()
+        c.extend()
+        await c.settle()
+        #expect(c.mode == .automatic)
+        #expect(c.lastRevertReason == .expired)
+        #expect(helper.manualCalls.count == 1)
+        #expect(helper.helperStatus.mode == "automatic")
+    }
+
+    /// M1: the same when the helper cannot be reached again.
+    @Test func queuedRequestIsDroppedAfterALostConnection() async {
+        let helper = FakeHelper()
+        let (c, _) = await make(helper)
+        c.setManual(percent: 40)
+        await c.settle()
+        helper.unreachable = true
+        helper.onDisconnect?()
+        c.setManual(percent: 60)
+        await c.settle()
+        #expect(c.mode == .automatic)
+        #expect(helper.manualCalls.count == 1)
+    }
+
+    /// M1: a status answer that arrives after the user chose again belongs to the old mode.
+    @Test func lateStatusDoesNotCancelANewChoice() async {
+        let helper = FakeHelper()
+        let (c, _) = await make(helper)
+        c.boost(minutes: 10)
+        await c.settle()
+        helper.helperStatus.mode = "automatic"
+        helper.helperStatus.lastRevert = RevertReason.expired.rawValue
+        helper.duringStatus = { c.setManual(percent: 50) }
+        await c.pulse()
+        await c.settle()
+        #expect(c.mode == .manual(percent: 50))
+        #expect(c.lastRevertReason == nil)
+        #expect(helper.manualCalls.last == .setManual(percent: 50, seconds: 3600))
+    }
+
+    /// M2: the helper's "could not return the fans to automatic" reaches the user, and the
+    /// fans that still read manual are not blamed on another app.
+    @Test func refusedReturnToAutomaticIsShown() async {
+        let helper = FakeHelper()
+        let clock = Clock(t0)
+        let (c, _) = await make(helper, clock: clock)
+        c.boost(minutes: 10)
+        await c.settle()
+        helper.automaticReply = "Could not return the fans to automatic: the SMC refused the write."
+        c.setAutomatic()
+        await c.settle()
+        #expect(c.mode == .automatic)
+        #expect(c.message == helper.automaticReply)
+        #expect(!c.anotherAppIsControlling(manualFans(), now: t0.addingTimeInterval(30)))
+
+        // The next choice starts clean.
+        helper.automaticReply = nil
+        c.boost(minutes: 10)
+        #expect(c.message == nil)
+        c.setAutomatic()
+        await c.settle()
+        #expect(c.message == nil)
+        #expect(c.anotherAppIsControlling(manualFans(), now: t0.addingTimeInterval(30)))
+    }
+
+    /// M2: no answer at all to "Back to Automatic" is said too, after one fresh connection.
+    @Test func unansweredReturnToAutomaticIsShown() async {
+        let helper = FakeHelper()
+        let (c, _) = await make(helper)
+        c.boost(minutes: 10)
+        await c.settle()
+        helper.unreachable = true
+        helper.calls.removeAll()
+        c.setAutomatic()
+        await c.settle()
+        #expect(helper.calls == [.setAutomatic, .reset, .setAutomatic])
+        #expect(c.mode == .automatic)
+        #expect(c.message == FanController.revertUnconfirmedMessage)
+        #expect(!c.anotherAppIsControlling(manualFans(), now: t0.addingTimeInterval(30)))
+        #expect(c.availability == .needsUpdate)
+    }
+
+    /// M3: "not supported" survives a relaunch while the helper's files are still there.
+    @Test func unsupportedWithHelperLeftBehindStaysUnsupportedAfterRelaunch() async throws {
+        let helper = FakeHelper()
+        helper.helperStatus.writeMethod = nil
+        helper.selfTestReply = nil
+        let runner = FakeRunner(installed: false)
+        runner.uninstallError = .cancelled
+        let defaults = UserDefaults(suiteName: "FanControllerTests-\(UUID().uuidString)")!
+        let (c, _) = await make(helper, installed: false, runner: runner, defaults: defaults)
+        try await c.install()
+        #expect(c.availability == .unsupported)
+        #expect(runner.installed)
+
+        let (relaunched, _) = await make(helper, runner: runner, defaults: defaults)
+        #expect(relaunched.availability == .unsupported)
+        #expect(FanUI.settingsButtons(relaunched.availability, canRemove: relaunched.canRemove) == [.remove])
+
+        // Without that finding, a helper that has not passed a self-test needs an update.
+        let (other, _) = await make(helper, runner: runner)
+        #expect(other.availability == .needsUpdate)
+    }
+
+    /// M4, M5: the controller says what it is busy with, so removing does not read "setting
+    /// up" and the second password prompt on an unsupported Mac is explained before it shows.
+    @Test func busySaysWhatIsGoingOn() async throws {
+        let helper = FakeHelper()
+        helper.helperStatus.writeMethod = nil
+        helper.selfTestReply = nil
+        let runner = FakeRunner(installed: false)
+        let (c, _) = await make(helper, installed: false, runner: runner)
+        var seen: [FanController.Busy?] = []
+        runner.onRun = { seen.append(c.busy) }
+        helper.duringSelfTest = { seen.append(c.busy) }
+        #expect(c.busy == nil)
+        try await c.install()
+        #expect(seen == [.installing, .checking, .cleaningUp])
+        #expect(c.busy == nil && !c.isBusy)
+
+        let (d, removing) = await make(FakeHelper())
+        var during: FanController.Busy?
+        removing.onRun = { during = d.busy }
+        try await d.uninstall()
+        #expect(during == .removing)
+        #expect(d.busy == nil)
+    }
+
+    @Test func busyWording() {
+        #expect(FanUI.busyText(.installing) == "Setting up fan control. Checking the fans takes about half a minute.")
+        #expect(FanUI.busyText(.checking) == "Checking the fans. This takes about half a minute.")
+        #expect(FanUI.busyText(.removing) == "Removing fan control.")
+        #expect(FanUI.busyText(.cleaningUp).contains("password once more"))
+        #expect(FanUI.busyText(.cleaningUp).contains("not supported"))
+    }
+
+    /// M6: neither "not supported" message is repeated under the view's own line.
+    @Test func unsupportedMessagesAreNotShownTwice() {
+        #expect(FanUI.extraMessage(nil) == nil)
+        #expect(FanUI.extraMessage(FanController.unsupportedMessage) == nil)
+        #expect(FanUI.extraMessage(FanController.unsupportedRemoveMessage) == nil)
+        #expect(FanUI.extraMessage("Fan control could not be removed. x") == "Fan control could not be removed. x")
+    }
+
+    /// M7: Manual starts at the 60-minute cap, so "+10 min" there could never add time.
+    @Test func extendIsOfferedInBoostOnly() async {
+        #expect(FanUI.showsExtend(mode: .boost))
+        #expect(!FanUI.showsExtend(mode: .manual(percent: 40)))
+        #expect(!FanUI.showsExtend(mode: .automatic))
+        let (c, _) = await make(FakeHelper())
+        c.setManual(percent: 40)
+        #expect(!c.canExtend)
+    }
+
+    /// M8: a view that brings its own fan readings does not make the controller read the monitor.
+    @Test func availabilityFromGivenReadingsDoesNotAskTheMonitor() async {
+        var asked = 0
+        let (c, _) = await make(FakeHelper(), onHasFans: { asked += 1 })
+        asked = 0
+        #expect(c.availability(hasFans: true) == .installed)
+        #expect(c.availability(hasFans: false) == .noFans)
+        #expect(asked == 0)
+        #expect(c.availability == .installed)
+        #expect(asked == 1)
+    }
+
+    /// I1, M9: without a chip average the hottest sensor is the headline, labelled as such and
+    /// coloured by its own thresholds.
+    @Test func headlineFallsBackToTheHottestSensor() {
+        let known = ThermalSnapshot(chipTemperature: 88, hottestTemperature: 99)
+        #expect(FanUI.chipFigure(known) == FanUI.ChipFigure(celsius: 88, isHottest: false, level: .attention))
+        let unknown = ThermalSnapshot(chipTemperature: nil, hottestTemperature: 99)
+        #expect(FanUI.chipFigure(unknown) == FanUI.ChipFigure(celsius: 99, isHottest: true, level: .normal))
+        let hot = ThermalSnapshot(chipTemperature: nil, hottestTemperature: 106)
+        #expect(FanUI.chipFigure(hot).level == .critical)
+        #expect(FanUI.chipFigure(ThermalSnapshot()) == FanUI.ChipFigure(celsius: nil, isHottest: false, level: .normal))
+    }
+
+    /// I1: Manual is not offered where the helper refuses it, and no chart that cannot fill.
+    @Test func noChipReadingMeansNoManualAndNoChipChart() {
+        #expect(FanUI.offersManual(hasChipReading: true, mode: .automatic))
+        #expect(!FanUI.offersManual(hasChipReading: false, mode: .automatic))
+        #expect(!FanUI.offersManual(hasChipReading: false, mode: .boost))
+        // A Manual that runs anyway keeps its controls.
+        #expect(FanUI.offersManual(hasChipReading: false, mode: .manual(percent: 40)))
+        #expect(FanUI.manualUnavailableText.contains("chip temperature cannot be read"))
+
+        #expect(FanUI.showsChipHistory(hasChipReading: true, hasBattery: true))
+        #expect(!FanUI.showsChipHistory(hasChipReading: false, hasBattery: true))
+        #expect(!FanUI.showsChipHistory(hasChipReading: true, hasBattery: false))
+        #expect(FanUI.modelHasChipReading == SensorTable.isKnown(model: ThermalReader.hardwareModel()))
+    }
+
+    /// M11: quitting right after "Back to Automatic" waits for that request too.
+    @Test func quitWaitsForAQueuedReturnToAutomatic() async {
+        let helper = FakeHelper()
+        let (c, _) = await make(helper)
+        c.boost(minutes: 10)
+        await c.settle()
+        helper.setAutomaticDelay = .milliseconds(150)
+        helper.calls.removeAll()
+        c.setAutomatic()
+        await c.prepareToQuit(timeout: .seconds(5))
+        #expect(helper.calls == [.setAutomatic])
+        #expect(helper.helperStatus.mode == "automatic")
     }
 }

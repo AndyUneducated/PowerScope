@@ -2,7 +2,7 @@ import AppKit
 import Charts
 import SwiftUI
 
-/// The menu bar panel (mockup M2): Power, Battery and Cooling sections, a 30-minute chart of
+/// The menu bar panel: Power, Battery and Cooling sections, a 30-minute chart of
 /// system load and chip temperature, then Open PowerScope / Quit.
 struct MenuBarPanel: View {
     @Environment(BatteryMonitor.self) private var monitor
@@ -58,6 +58,8 @@ struct MenuBarPanel: View {
         .onChange(of: live, initial: true) { _, visible in
             // Chip and fans every second while the panel is open (every 5 s otherwise).
             monitor.setShowsLiveThermal(visible, .panel)
+            // The helper may have been removed, replaced or restarted since the last look.
+            if visible { fans.refresh() }
             if !visible {
                 frozen = monitor.snapshot
                 frozenThermal = monitor.thermal
@@ -241,30 +243,38 @@ private struct PanelCoolingSection: View {
 
     var body: some View {
         let t = thermal
-        let chip = t.chipTemperature
+        // On a Mac without a sensor table the hottest sensor stands in, labelled as such; no
+        // history of it is stored, so there is no five-minute change to show.
+        let chip = FanUI.chipFigure(t)
+        // Taken from the readings this view was given, not from the monitor: the closed panel
+        // must not be redrawn with every thermal reading.
+        let availability = fans.availability(hasFans: !t.fans.isEmpty)
         PanelSection(title: "Cooling", color: Palette.other) {
             if !t.fans.isEmpty {
                 Text(t.fans.map { Format.number($0.actual, digits: 0) }.joined(separator: " · ") + " rpm")
             }
         } content: {
-            PanelFigure(value: chip.map { Format.temperature($0, digits: 0, unit: unit) } ?? "—",
-                        caption: PanelText.chipCaption(now: chip, before: chipBefore, unit: unit),
-                        color: ReadingLevel.chipTemperature(chip).tone.foreground)
+            PanelFigure(value: Format.temperature(chip.celsius, digits: 0, unit: unit),
+                        caption: PanelText.chipCaption(now: chip.celsius, before: chip.isHottest ? nil : chipBefore,
+                                                       unit: unit, hottest: chip.isHottest),
+                        color: chip.level.tone.foreground)
             // Back to Auto stays one click away while a mode runs, even if the fan readings drop out.
-            if FanUI.showsControls(mode: fans.mode, availability: fans.availability, hasFanReadings: !t.fans.isEmpty) {
-                controls
+            if FanUI.showsControls(mode: fans.mode, availability: availability, hasFanReadings: !t.fans.isEmpty) {
+                controls(availability)
             }
         }
     }
 
-    @ViewBuilder private var controls: some View {
+    @ViewBuilder private func controls(_ availability: FanController.Availability) -> some View {
         if fans.anotherAppIsControlling(thermal.fans, now: .now) {
             Label("Another app is controlling the fans.", systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundStyle(Tone.attention.foreground)
         }
-        let canAct = fans.availability == .installed
-        switch FanUI.panelControls(mode: fans.mode, availability: fans.availability) {
+        let canAct = availability == .installed
+        // "Set speed…" leads to the Manual slider, which a Mac without a chip reading cannot use.
+        let offersManual = FanUI.offersManual(hasChipReading: FanUI.modelHasChipReading, mode: fans.mode)
+        switch FanUI.panelControls(mode: fans.mode, availability: availability) {
         case .unsupported:
             Text(FanController.unsupportedMessage)
                 .font(.caption).foregroundStyle(.secondary)
@@ -277,22 +287,43 @@ private struct PanelCoolingSection: View {
                 panelButton("Max fans 10 min") { canAct ? fans.boost(minutes: 10) : openCooling() }
                     .fixedSize()
                 panelButton("30 min") { canAct ? fans.boost(minutes: 30) : openCooling() }
-                panelButton("Set speed…", action: openCooling)
-                    .fixedSize()
+                if offersManual {
+                    panelButton("Set speed…", action: openCooling)
+                        .fixedSize()
+                }
             }
             .disabled(fans.isBusy)
+            if !offersManual, canAct {
+                manualUnavailable
+            }
         case .running:
             banner
-            HStack(spacing: 6) {
-                panelButton("+10 min") { fans.extend(minutes: 10) }
-                    .disabled(!fans.canExtend || fans.isBusy)
-                panelButton("Set speed…", action: openCooling)
+            let showsExtend = FanUI.showsExtend(mode: fans.mode)
+            if showsExtend || offersManual {
+                HStack(spacing: 6) {
+                    if showsExtend {
+                        panelButton("+10 min") { fans.extend(minutes: 10) }
+                            .disabled(!fans.canExtend || fans.isBusy)
+                    }
+                    if offersManual {
+                        panelButton("Set speed…", action: openCooling)
+                    }
+                }
+            }
+            if !offersManual {
+                manualUnavailable
             }
         }
         // In Unsupported the line above already says it.
-        if let message = fans.message, message != FanController.unsupportedMessage {
+        if let message = FanUI.extraMessage(fans.message) {
             Text(message).font(.caption).foregroundStyle(Tone.critical.foreground)
         }
+    }
+
+    private var manualUnavailable: some View {
+        Text(FanUI.manualUnavailableText)
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     /// What the fans are doing and the time left; ticks every second only while the panel shows.
@@ -450,7 +481,10 @@ nonisolated enum PanelText {
     }
 
     /// "chip · down 7 °C": the change since about five minutes ago, in whole degrees of `unit`.
-    static func chipCaption(now: Double?, before: Double?, unit: TemperatureUnit, locale: Locale = .current) -> String {
+    /// "chip (hottest)" when the hottest sensor stands in for the chip average.
+    static func chipCaption(now: Double?, before: Double?, unit: TemperatureUnit, hottest: Bool = false,
+                            locale: Locale = .current) -> String {
+        if hottest { return "chip (hottest)" }
         guard let now, let before else { return "chip" }
         let delta = (unit.convert(now) - unit.convert(before)).rounded()
         if delta == 0 { return "chip · steady" }

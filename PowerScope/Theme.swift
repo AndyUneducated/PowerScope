@@ -180,6 +180,15 @@ enum ReadingLevel {
         return .normal
     }
 
+    /// The hottest single die sensor runs well above the average (near 99 °C under any heavy
+    /// load), so it gets its own, higher thresholds: amber from 100 °C, red from 105 °C.
+    static func hottestTemperature(_ celsius: Double?) -> ReadingLevel {
+        guard let celsius else { return .normal }
+        if celsius >= 105 { return .critical }
+        if celsius >= 100 { return .attention }
+        return .normal
+    }
+
     /// Apple considers a battery below 80 % of design capacity due for service.
     static func health(_ percent: Double?) -> ReadingLevel {
         guard let percent else { return .normal }

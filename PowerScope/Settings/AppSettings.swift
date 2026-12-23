@@ -1,6 +1,7 @@
 import Foundation
 
-/// UserDefaults keys for everything the Settings window stores.
+/// UserDefaults keys for what the Settings page stores. Fan control keeps two more of its own:
+/// `FanController.unsupportedKey` and the Cooling page's `fans.manualPercent`.
 nonisolated enum SettingsKey {
     static let showPercent = "menuBar.showPercent"
     static let power = "menuBar.power"

@@ -193,6 +193,9 @@ struct MenuBarPanelTextTests {
         #expect(PanelText.chipCaption(now: 70.2, before: 70, unit: .celsius, locale: english) == "chip · steady")
         #expect(PanelText.chipCaption(now: 70, before: 65, unit: .fahrenheit, locale: english) == "chip · up 9 °F")
         #expect(PanelText.chipCaption(now: 70, before: nil, unit: .celsius, locale: english) == "chip")
+        // The hottest sensor standing in for the average is labelled, with no change (no history of it).
+        #expect(PanelText.chipCaption(now: 99, before: nil, unit: .celsius, hottest: true, locale: english) == "chip (hottest)")
+        #expect(PanelText.chipCaption(now: 99, before: 90, unit: .celsius, hottest: true, locale: english) == "chip (hottest)")
     }
 
     @Test func fanBannerCountsDown() {
