@@ -122,9 +122,10 @@ final class FanEngine {
     static let terminateBudget: TimeInterval = 5
     static let terminateRetryPause: TimeInterval = 0.1
     /// How long `setManual` waits for the mode write after `Ftst = 1` (it blocks the main queue,
-    /// and the app gives a request 5 s), and how long the self-test waits.
+    /// and the app gives a request 5 s). The self-test waits exactly as long, so it cannot
+    /// pass on a Mac where every later request would then give up too early.
     static let ftstWait: TimeInterval = 4
-    static let ftstSelfTestWait: TimeInterval = 10
+    static let ftstSelfTestWait: TimeInterval = ftstWait
     static let ftstRetryPause: TimeInterval = 0.1
 
     func willSleep() {

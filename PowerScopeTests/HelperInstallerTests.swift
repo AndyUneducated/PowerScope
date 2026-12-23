@@ -44,6 +44,7 @@ struct HelperInstallerTests {
         func index(_ prefix: String) -> Int? { lines.firstIndex { $0.hasPrefix(prefix) } }
         #expect(lines.contains("STAGE=$(/usr/bin/mktemp /Library/PrivilegedHelperTools/.local.powerscope.fanhelper.XXXXXX)"))
         #expect(lines.contains("/usr/bin/install -o root -g wheel -m 0700 '\(helperSource)' \"$STAGE\""))
+        #expect(index("/usr/bin/xattr -c \"$STAGE\"")! < index("/usr/bin/codesign --verify")!)
         #expect(lines.contains("/usr/bin/codesign --verify --strict --arch \(HelperInstaller.nativeArchitecture) -R '=cdhash H\"\(helperHash)\"' \"$STAGE\" || { /bin/rm -f \"$STAGE\"; echo POWERSCOPE_HELPER_CHANGED >&2; exit 3; }"))
         #expect(["arm64", "x86_64"].contains(HelperInstaller.nativeArchitecture))
         #expect(lines.contains("/bin/chmod 0755 \"$STAGE\""))

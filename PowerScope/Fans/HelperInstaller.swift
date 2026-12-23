@@ -140,6 +140,8 @@ nonisolated enum HelperInstaller {
             + "STAGE=$(/usr/bin/mktemp /Library/PrivilegedHelperTools/.local.powerscope.fanhelper.XXXXXX)\n"
             + "trap '/bin/rm -f \"$STAGE\"' EXIT\n"
             + "/usr/bin/install -o root -g wheel -m 0700 \(shellQuote(helperSource)) \"$STAGE\"\n"
+            // A downloaded app's quarantine mark must not travel to the root daemon.
+            + "/usr/bin/xattr -c \"$STAGE\"\n"
             + verifyLine(cdhash: hash) + "\n"
             + "/bin/chmod 0755 \"$STAGE\"\n"
             + stopService

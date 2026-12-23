@@ -681,8 +681,10 @@ struct FanEngineTests {
         #expect(saved.value == [nil])
         #expect(smc.values["Ftst"] == 0)
         #expect(smc.modes() == [0, 0])
-        // One plain attempt, then 1 + 100 ftst attempts over 10 s.
-        #expect(smc.wrote("F0md", 1) == 102)
+        // One plain attempt, then one ftst attempt plus a retry every 0.1 s for the same wait
+        // `setManual` allows, so the test cannot pass where a later request would give up.
+        #expect(FanEngine.ftstSelfTestWait == FanEngine.ftstWait)
+        #expect(smc.wrote("F0md", 1) == 2 + Int(FanEngine.ftstWait / FanEngine.ftstRetryPause))
     }
 
     /// M4: the test is pending from the moment it is asked for, so a `setManual` that was

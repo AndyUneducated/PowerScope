@@ -514,7 +514,7 @@ final class FanController {
     /// The Mac is going to sleep. The helper reverts by itself; this only marks a running
     /// self-test as interrupted, since the helper cancels it.
     func systemWillSleep() {
-        if selfTestRunning { sleptDuringSelfTest = true }
+        if isBusy { sleptDuringSelfTest = true }
     }
 
     // MARK: Quit
@@ -548,6 +548,7 @@ final class FanController {
         }
         guard !isBusy else { return }
         busy = .installing
+        sleptDuringSelfTest = false
         defer { busy = nil }
         message = nil
         if mode != .automatic { setAutomatic() }
@@ -602,7 +603,6 @@ final class FanController {
 
         busy = .checking
         selfTestRunning = true
-        sleptDuringSelfTest = false
         // The fan readings lag the end of the test by a moment, like any change of our own.
         defer { selfTestRunning = false; lastChange = now() }
         let method: String?
