@@ -11,23 +11,62 @@ import Security
 /// /Applications without a password.
 ///
 /// The peer is identified by its audit token (read through the `auditToken` property of
-/// NSXPCConnection, which is not public API but has been stable for years), falling back to its
-/// PID if that property is missing. A PID can be reused between the check and the lookup; the
-/// audit token cannot.
+/// NSXPCConnection, which is not public API but has been stable for years). There is no fallback
+/// to the PID, which can be reused between the check and the lookup: without an audit token
+/// every peer is refused.
+///
+/// A Release helper also refuses a peer that carries `com.apple.security.get-task-allow`
+/// (`FanClientRecord.allowsDebugState`): other processes could run their own code inside it. A
+/// Release PowerScope must therefore be signed without that entitlement. A DEBUG helper accepts
+/// a DEBUG app, which always has it.
 nonisolated enum PeerValidator {
     static let clientIdentifier = "local.powerscope.PowerScope"
+    static let getTaskAllow = "com.apple.security.get-task-allow"
+
+    #if DEBUG
+    static let helperIsDebugBuild = true
+    #else
+    static let helperIsDebugBuild = false
+    #endif
 
     static func isAllowed(_ connection: NSXPCConnection) -> Bool {
         guard let record = clientRecord() else {
             fanHelperLog.error("rejecting peer: no valid client file (missing, not root-owned, or old format)")
             return false
         }
-        let peer = identity(of: connection)
+        guard let token = auditToken(of: connection) else {
+            _ = auditTokenUnavailableLogged
+            return false
+        }
+        let peer = identity(of: token)
         guard record.allows(peerPath: peer?.path, peerCDHash: peer?.cdhash) else {
             fanHelperLog.error("rejecting peer \(peer?.path ?? "?", privacy: .public) cdhash \(peer?.cdhash ?? "?", privacy: .public): not the installed PowerScope")
             return false
         }
+        guard FanClientRecord.allowsDebugState(peerGetTaskAllow: hasGetTaskAllow(token),
+                                               helperIsDebugBuild: helperIsDebugBuild) else {
+            fanHelperLog.error("rejecting peer \(peer?.path ?? "?", privacy: .public): it carries get-task-allow (a debuggable build), or its entitlements cannot be read")
+            return false
+        }
         return true
+    }
+
+    /// Logs once per helper run, the first time it is used.
+    private static let auditTokenUnavailableLogged: Void = {
+        fanHelperLog.fault("rejecting every peer: NSXPCConnection gives no audit token on this macOS")
+    }()
+
+    /// Whether the peer process carries `get-task-allow`, as the kernel sees it. Nil when the
+    /// task cannot be inspected.
+    static func hasGetTaskAllow(_ token: audit_token_t) -> Bool? {
+        guard let task = SecTaskCreateWithAuditToken(nil, token) else { return nil }
+        var error: Unmanaged<CFError>?
+        let value = SecTaskCopyValueForEntitlement(task, getTaskAllow as CFString, &error)
+        if let error {
+            error.release()
+            return nil
+        }
+        return FanClientRecord.entitlementIsSet(value)
     }
 
     /// The recorded client, only if the file is owned by root and not writable by others. The
@@ -47,13 +86,9 @@ nonisolated enum PeerValidator {
 
     /// Executable path and cdhash of the peer's running code, after checking that the code is
     /// valid and carries the PowerScope identifier.
-    static func identity(of connection: NSXPCConnection) -> (path: String, cdhash: String)? {
-        let attributes: [CFString: Any]
-        if let token = auditToken(of: connection) {
-            attributes = [kSecGuestAttributeAudit: token]
-        } else {
-            attributes = [kSecGuestAttributePid: NSNumber(value: connection.processIdentifier)]
-        }
+    static func identity(of token: audit_token_t) -> (path: String, cdhash: String)? {
+        var token = token
+        let attributes: [CFString: Any] = [kSecGuestAttributeAudit: withUnsafeBytes(of: &token) { Data($0) }]
         var code: SecCode?
         guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &code) == errSecSuccess,
               let code
@@ -80,13 +115,13 @@ nonisolated enum PeerValidator {
         return (executable.resolvingSymlinksInPath().path, FanClientRecord.hex(unique))
     }
 
-    private static func auditToken(of connection: NSXPCConnection) -> Data? {
+    private static func auditToken(of connection: NSXPCConnection) -> audit_token_t? {
         let selector = NSSelectorFromString("auditToken")
         guard connection.responds(to: selector),
               let value = connection.value(forKey: "auditToken") as? NSValue
         else { return nil }
         var token = audit_token_t()
         value.getValue(&token, size: MemoryLayout<audit_token_t>.size)
-        return withUnsafeBytes(of: &token) { Data($0) }
+        return token
     }
 }

@@ -28,11 +28,32 @@ nonisolated struct FanClientRecord: Equatable, Sendable {
         text.count == 40 && text.allSatisfy { $0.isHexDigit && ($0.isNumber || $0.isLowercase) }
     }
 
-    /// The helper's whole trust decision: the peer's running executable must be at the
-    /// recorded path and have the recorded cdhash. Missing information never passes.
+    /// The helper's identity decision: the peer's running executable must be at the recorded
+    /// path and have the recorded cdhash. Missing information never passes. (`allowsDebugState`
+    /// is the other half.)
     func allows(peerPath: String?, peerCDHash: String?) -> Bool {
         guard let peerPath, let peerCDHash else { return false }
         return peerPath == path && peerCDHash.lowercased() == cdhash
+    }
+
+    /// The second half of the trust decision, about debugging. A process that carries the
+    /// `com.apple.security.get-task-allow` entitlement lets any process of the same user attach
+    /// to it or load code into it, hardened runtime or not, so its path and cdhash say nothing
+    /// about what is really running in it. A Release helper refuses such a peer. A DEBUG helper
+    /// accepts it, because Xcode gives every Debug build of the app that entitlement.
+    ///
+    /// `peerGetTaskAllow` is nil when the peer's entitlements could not be read: never passes
+    /// in a Release helper.
+    static func allowsDebugState(peerGetTaskAllow: Bool?, helperIsDebugBuild: Bool) -> Bool {
+        helperIsDebugBuild || peerGetTaskAllow == false
+    }
+
+    /// How an entitlement value read from a task counts: absent or boolean false is "not set";
+    /// anything else (true, or a value of an unexpected type) is "set".
+    static func entitlementIsSet(_ value: Any?) -> Bool {
+        guard let value else { return false }
+        if let flag = value as? Bool { return flag }
+        return true
     }
 
     static func hex(_ data: Data) -> String {

@@ -82,6 +82,45 @@ struct ThermalTests {
         #expect(abs(try #require(s.fanPercent) - 69.6) < 0.1)
     }
 
+    /// A mode key can read 3 while macOS is in control; only 1 is manual.
+    @Test func onlyModeOneIsManual() throws {
+        func isManual(_ mode: Double?) throws -> Bool {
+            var values = ["F0Ac": 3000.0, "F0Mn": 1350, "F0Mx": 5349]
+            values["F0md"] = mode
+            return try #require(classify([:], model: known, fanCount: 1, fanValues: values).fans.first).isManual
+        }
+        #expect(try isManual(1))
+        #expect(try !isManual(0))
+        #expect(try !isManual(3))
+        #expect(try !isManual(2))
+        #expect(try !isManual(nil))
+    }
+
+    /// Some Macs spell the mode key `F<n>Md`; the reader finds it.
+    @Test func uppercaseFanModeKeyIsRead() throws {
+        let upper = TableSMC(["FNum": 1, "F0Ac": 3000, "F0Mn": 1350, "F0Mx": 5349, "F0Md": 1])
+        let fan = try #require(ThermalReader(smc: upper, model: known).read(includeSensors: false).fans.first)
+        #expect(fan.isManual)
+        #expect(!upper.reads.contains("F0md"))
+
+        let lower = TableSMC(["FNum": 1, "F0Ac": 3000, "F0Mn": 1350, "F0Mx": 5349, "F0md": 1])
+        let reader = ThermalReader(smc: lower, model: known)
+        #expect(try #require(reader.read(includeSensors: false).fans.first).isManual)
+        #expect(!lower.reads.contains("F0Md"))
+    }
+
+    /// M6: a fan count that is not a number, or absurd, never traps.
+    @Test func absurdFanCountNeverTraps() {
+        for bad in [Double.nan, .infinity, -.infinity, -2] {
+            let smc = TableSMC(["FNum": bad, "F0Ac": 3000])
+            #expect(ThermalReader(smc: smc, model: known).read(includeSensors: false).fans.isEmpty)
+        }
+        let huge = TableSMC(["FNum": 1e300, "F0Ac": 3000, "F0Mn": 1350, "F0Mx": 5349, "F0md": 0])
+        #expect(ThermalReader(smc: huge, model: known).read(includeSensors: false).fans.count == 1)
+        #expect(!huge.reads.contains("F16Ac"))
+        #expect(huge.reads.contains("F15Ac"))
+    }
+
     @Test func fanPercentClampsAndAverages() throws {
         let s = classify([:], model: known, fanCount: 2, fanValues: [
             "F0Ac": 6000, "F0Mn": 1350, "F0Mx": 5349, "F0md": 0,
@@ -185,6 +224,25 @@ private final class FakeSMC: SMCSource {
     }
 
     func value(_ key: String) -> Double? { available ? values[key] : nil }
+}
+
+/// An SMC holding exactly the given keys, recording every value read.
+private final class TableSMC: SMCSource {
+    private let values: [String: Double]
+    var reads: [String] = []
+
+    init(_ values: [String: Double]) { self.values = values }
+
+    func allKeys() -> [String] { values.keys.sorted() }
+
+    func rawValue(_ key: String) -> (type: String, bytes: [UInt8])? {
+        values[key] == nil ? nil : ("flt ", [])
+    }
+
+    func value(_ key: String) -> Double? {
+        reads.append(key)
+        return values[key]
+    }
 }
 
 /// An available SMC that records every key read.

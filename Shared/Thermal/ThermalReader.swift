@@ -17,6 +17,8 @@ final class ThermalReader {
     /// The keys a read without the sensor list fetches.
     private var chipKeys: [String] = []
     private var fanCount: Int?
+    /// "md" or "Md": which spelling of the fan mode key this Mac has (`F0md`, else `F0Md`).
+    private var fanModeSuffix: String?
 
     init(smc: SMCSource = SMC.shared, model: String = ThermalReader.hardwareModel()) {
         self.smc = smc
@@ -31,11 +33,14 @@ final class ThermalReader {
 
         var fanValues: [String: Double] = [:]
         let fanCount = fanCount ?? 0
+        let modeSuffix = fanCount > 0 ? resolveFanModeSuffix() : "md"
         for index in 0 ..< fanCount {
-            for suffix in ["Ac", "Tg", "Mn", "Mx", "md"] {
+            for suffix in ["Ac", "Tg", "Mn", "Mx"] {
                 let key = "F\(index)\(suffix)"
                 fanValues[key] = smc.value(key)
             }
+            // Stored under the lowercase name whichever spelling the Mac uses.
+            fanValues["F\(index)md"] = smc.value("F\(index)\(modeSuffix)")
         }
 
         var snapshot = Self.classify(values, model: model, fanCount: fanCount, fanValues: fanValues)
@@ -63,9 +68,19 @@ final class ThermalReader {
             }
         }
         if fanCount == nil, let count = smc.value("FNum") {
-            fanCount = Int(count)
+            // Nil (and so read again next time) for a value that is not a number.
+            fanCount = FanSafety.fanCount(count)
         }
         return temperatureKeys ?? []
+    }
+
+    /// The same rule as the helper (`FanEngine.modeKey`): `F0md` if it exists, else `F0Md`.
+    /// Cached once one of them has been seen; lowercase until then.
+    private func resolveFanModeSuffix() -> String {
+        if fanModeSuffix == nil {
+            if smc.rawValue("F0md") != nil { fanModeSuffix = "md" } else if smc.rawValue("F0Md") != nil { fanModeSuffix = "Md" }
+        }
+        return fanModeSuffix ?? "md"
     }
 
     nonisolated static func classify(_ values: [String: Double], model: String,
@@ -96,13 +111,14 @@ final class ThermalReader {
         )
     }
 
+    /// Only mode 1 is manual: the key can read 3 while macOS is in control.
     private nonisolated static func fan(at index: Int, from values: [String: Double]) -> FanReading? {
         guard let actual = values["F\(index)Ac"] else { return nil }
         let min = values["F\(index)Mn"] ?? 0
         let max = values["F\(index)Mx"] ?? 0
         let percent = max > min ? Swift.min(Swift.max((actual - min) / (max - min) * 100, 0), 100) : 0
         return FanReading(index: index, actual: actual, target: values["F\(index)Tg"] ?? actual,
-                          min: min, max: max, isManual: (values["F\(index)md"] ?? 0) != 0,
+                          min: min, max: max, isManual: values["F\(index)md"] == 1,
                           percent: percent)
     }
 

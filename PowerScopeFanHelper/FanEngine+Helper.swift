@@ -1,11 +1,11 @@
 import Foundation
 
 extension FanEngine {
-    /// The helper's controller: real SMC writes, the chip average from `ThermalReader`, and the
+    /// The helper's engine: real SMC writes, the monotonic clock (`FanEngine.monotonicNow`), the chip average from `ThermalReader`, and the
     /// self-test result kept in `FanHelperProtocol.methodFile`.
     static let shared: FanEngine = {
         let writer = SMCWriter()
-        if !writer.isAvailable { fanHelperLog.error("AppleSMC is not available") }
+        if !writer.isAvailable { fanHelperLog.error("AppleSMC is not available; will keep trying to open it") }
         let thermal = ThermalReader()
         return FanEngine(writer: writer,
                              chipTemperature: { thermal.chipTemperature() },

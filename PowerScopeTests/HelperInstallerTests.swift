@@ -177,6 +177,49 @@ struct HelperInstallerTests {
         #expect(HelperInstaller.selfCDHash().map(FanClientRecord.isCDHash) == true)
     }
 
+    /// M9: if the old helper is still loaded after the wait, both scripts stop with a clear
+    /// message before replacing or removing any installed file.
+    @Test func scriptsStopIfTheOldHelperIsStillLoaded() throws {
+        let check = "if /bin/launchctl print system/local.powerscope.fanhelper >/dev/null 2>&1; then echo '\(HelperInstaller.stillRunningMessage)' >&2; exit 4; fi"
+        for script in [script(), HelperInstaller.uninstallScript()] {
+            let lines = script.split(separator: "\n").map(String.init)
+            let bootout = try #require(lines.firstIndex { $0.hasPrefix("/bin/launchctl bootout") })
+            let wait = try #require(lines.firstIndex { $0.contains("while [ $i -lt 50 ] && /bin/launchctl print") })
+            let stop = try #require(lines.firstIndex(of: check))
+            #expect(bootout < wait && wait < stop)
+            // Everything that changes an installed file comes after the check.
+            for (index, line) in lines.enumerated() where line.hasPrefix("/bin/rm -f '") || line.hasPrefix("/bin/mv -f")
+                || line.contains("> '/Library/") || line.hasPrefix("/bin/launchctl bootstrap") {
+                #expect(index > stop, "\(line)")
+            }
+            #expect(lines.contains { $0.hasPrefix("/bin/rm -f '") })
+        }
+        #expect(!HelperInstaller.stillRunningMessage.contains("'"))
+    }
+
+    /// `sh -n` parses a script without running any of it.
+    @Test func scriptsAreValidShell() throws {
+        for script in [script(), HelperInstaller.uninstallScript()] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-n", "-c", script]
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0)
+        }
+    }
+
+    /// M10: only AppleScript's own "user cancelled" error counts as a cancel.
+    @Test func onlyARealCancelIsACancel() {
+        #expect(HelperInstaller.isUserCancel(stderr: "0:112: execution error: User canceled. (-128)\n"))
+        #expect(HelperInstaller.isUserCancel(stderr: "0:112: execution error: Abgebrochen. (-128)\n"))
+        #expect(HelperInstaller.isUserCancel(stderr: "execution error: User canceled."))
+        #expect(!HelperInstaller.isUserCancel(stderr: "0:98: execution error: Bootstrap failed: 5: Input/output error -128 (1)\n"))
+        #expect(!HelperInstaller.isUserCancel(stderr: "0:98: execution error: install: /tmp/x-128: No such file or directory (71)\n"))
+        #expect(!HelperInstaller.isUserCancel(stderr: ""))
+    }
+
     @Test func uninstallScriptRemovesEverything() {
         let script = HelperInstaller.uninstallScript()
         #expect(script.contains("/bin/launchctl bootout system/local.powerscope.fanhelper"))
@@ -274,6 +317,29 @@ struct FanClientRecordTests {
         #expect(!record.allows(peerPath: path, peerCDHash: nil))
         // An old one-line file never yields a record, so nothing is allowed.
         #expect(FanClientRecord.parse(path + "\n").map { $0.allows(peerPath: path, peerCDHash: hash) } == nil)
+    }
+}
+
+extension FanClientRecordTests {
+    /// A Release helper refuses a peer that carries `get-task-allow`, or whose entitlements
+    /// cannot be read; a DEBUG helper accepts a DEBUG app, which always carries it.
+    @Test func releaseHelperRefusesADebuggablePeer() {
+        #expect(FanClientRecord.allowsDebugState(peerGetTaskAllow: false, helperIsDebugBuild: false))
+        #expect(!FanClientRecord.allowsDebugState(peerGetTaskAllow: true, helperIsDebugBuild: false))
+        #expect(!FanClientRecord.allowsDebugState(peerGetTaskAllow: nil, helperIsDebugBuild: false))
+
+        #expect(FanClientRecord.allowsDebugState(peerGetTaskAllow: true, helperIsDebugBuild: true))
+        #expect(FanClientRecord.allowsDebugState(peerGetTaskAllow: false, helperIsDebugBuild: true))
+        #expect(FanClientRecord.allowsDebugState(peerGetTaskAllow: nil, helperIsDebugBuild: true))
+    }
+
+    @Test func entitlementValueReading() {
+        #expect(!FanClientRecord.entitlementIsSet(nil))
+        #expect(!FanClientRecord.entitlementIsSet(false))
+        #expect(!FanClientRecord.entitlementIsSet(kCFBooleanFalse))
+        #expect(FanClientRecord.entitlementIsSet(true))
+        #expect(FanClientRecord.entitlementIsSet(kCFBooleanTrue))
+        #expect(FanClientRecord.entitlementIsSet("yes"))
     }
 }
 

@@ -26,9 +26,10 @@ enum FanControlError: LocalizedError, Equatable {
 nonisolated enum HelperInstaller {
     static let wrongLocationMessage = "Move PowerScope to the Applications folder to enable fan control."
 
-    /// The helper trusts whichever executable sits at the path recorded at install, so that
-    /// path must be one an ordinary process of the user cannot simply drop a file into:
-    /// `/Applications`, not `~/Applications`, Downloads or an App Translocation copy.
+    /// The helper accepts only the executable at the path recorded at install whose cdhash is
+    /// the recorded one (`FanClientRecord`). As a second layer, that path must be one an
+    /// ordinary process of the user cannot simply drop a file into: `/Applications`, not
+    /// `~/Applications`, Downloads or an App Translocation copy.
     /// Returns the message to show, or nil when the app may install the helper.
     static func locationProblem(executablePath: String) -> String? {
         let path = executablePath
@@ -95,11 +96,18 @@ nonisolated enum HelperInstaller {
 
     private static var serviceTarget: String { "system/" + FanHelperProtocol.machServiceName }
 
-    /// Stops a loaded helper (it reverts the fans on SIGTERM) and waits until launchd has let go.
+    /// Shown (through osascript's error text) when the old helper is still loaded after the wait.
+    static let stillRunningMessage = "The running fan helper did not stop. Restart the Mac, then try again."
+
+    /// Stops a loaded helper (it reverts the fans on SIGTERM, retrying for up to 5 s) and waits
+    /// until launchd has let go: up to 25 s, longer than the 20 s after which launchd kills a
+    /// service that does not exit. If it is still loaded then, the script stops here with
+    /// `stillRunningMessage` (exit 4), before any installed file is replaced or removed.
     private static var stopService: String {
         """
         /bin/launchctl bootout \(serviceTarget) 2>/dev/null || true
-        for i in 1 2 3 4 5 6 7 8 9 10; do /bin/launchctl print \(serviceTarget) >/dev/null 2>&1 || break; /bin/sleep 0.5; done
+        i=0; while [ $i -lt 50 ] && /bin/launchctl print \(serviceTarget) >/dev/null 2>&1; do /bin/sleep 0.5; i=$((i+1)); done
+        if /bin/launchctl print \(serviceTarget) >/dev/null 2>&1; then echo \(shellQuote(stillRunningMessage)) >&2; exit 4; fi
 
         """
     }
@@ -113,9 +121,11 @@ nonisolated enum HelperInstaller {
     /// The helper is copied from the user-writable app bundle, so it is first copied to a
     /// root-owned, root-only (0700) staging file and its signature verified against
     /// `helperCDHash` (read by the app before the password prompt); a binary swapped or patched
-    /// meanwhile aborts the install before anything else changes. Only then is it made 0755. The client file pins the app by path and cdhash. A stored
-    /// self-test result is dropped so the new helper starts unverified.
-    /// Nil unless both cdhashes are 40 hex digits (they go into the script).
+    /// meanwhile aborts the install before anything else changes. Only then is it made 0755.
+    ///
+    /// The client file pins the app by path and cdhash. A stored self-test result is dropped so
+    /// the new helper starts unverified. Nil unless both cdhashes are 40 hex digits (they go
+    /// into the script).
     static func installScript(helperSource: String, helperCDHash: String, client: FanClientRecord) -> String? {
         let hash = helperCDHash.lowercased()
         guard FanClientRecord.isCDHash(hash), FanClientRecord.isCDHash(client.cdhash) else { return nil }
@@ -166,6 +176,13 @@ nonisolated enum HelperInstaller {
         return sysctlbyname("hw.optional.arm64", &value, &size, nil, 0) == 0 && value == 1 ? "arm64" : "x86_64"
     }
 
+    /// Whether osascript's error text says the user cancelled the password prompt: AppleScript
+    /// error -128, printed as "… User canceled. (-128)". A bare "-128" somewhere in an installer
+    /// error does not count.
+    static func isUserCancel(stderr: String) -> Bool {
+        stderr.contains("(-128)") || stderr.contains("User canceled")
+    }
+
     // MARK: Code identity
 
     /// The cdhash (40 hex digits) of this running app.
@@ -210,8 +227,7 @@ final class OsascriptRunner: PrivilegedRunner {
         let source = HelperInstaller.appleScript(shellScript)
         let (status, stderr) = try await Self.osascript(source)
         guard status != 0 else { return }
-        // -128: the user cancelled the password prompt.
-        if stderr.contains("-128") { throw FanControlError.cancelled }
+        if HelperInstaller.isUserCancel(stderr: stderr) { throw FanControlError.cancelled }
         if stderr.contains(HelperInstaller.helperChangedMarker) { throw FanControlError.helperChanged }
         let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         throw FanControlError.failed(detail.isEmpty ? "The installer failed (status \(status))." : detail)

@@ -2,16 +2,19 @@ import Foundation
 import Testing
 @testable import PowerScope
 
-/// The helper's safety rules, driven by a synthetic clock. No hardware.
+/// The helper's safety rules, driven by a synthetic monotonic clock. No hardware.
 struct FanSafetyTests {
-    private let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
+    /// Monotonic seconds at the start, and the wall-clock date at that moment.
+    private let t0: TimeInterval = 1_000
+    private let w0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
 
-    private func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+    private func at(_ seconds: TimeInterval) -> TimeInterval { t0 + seconds }
+    private func wall(_ seconds: TimeInterval) -> Date { w0.addingTimeInterval(seconds) }
 
-    /// Manual at `percent` until `t0 + duration`, applied at `t0`.
+    /// Manual at `percent` for `duration` seconds, applied at `t0`.
     private func manual(_ percent: Double = 50, for duration: TimeInterval = 600) -> FanSafety {
         var s = FanSafety(now: t0)
-        s.apply(.manual(percent: percent, until: at(duration)), now: t0)
+        s.setManual(percent: percent, seconds: duration, now: t0, wallClock: w0)
         return s
     }
 
@@ -61,7 +64,7 @@ struct FanSafetyTests {
     @Test func overheatIgnoredAtFullSpeed() {
         var s = manual(100, for: 3600)
         #expect(run(&s, from: 0, to: 60, temperature: 99) == nil)
-        #expect(s.request == .manual(percent: 100, until: at(3600)))
+        #expect(s.request == .manual(percent: 100, until: wall(3600)))
     }
 
     @Test func coolingResetsOverheatTimer() {
@@ -111,24 +114,118 @@ struct FanSafetyTests {
 
     @Test func clampsPercentAndDuration() {
         var s = FanSafety(now: t0)
-        s.apply(.manual(percent: 150, until: at(2 * 3600)), now: t0)
-        #expect(s.request == .manual(percent: 100, until: at(FanSafety.maxDuration)))
+        s.setManual(percent: 150, seconds: 2 * 3600, now: t0, wallClock: w0)
+        #expect(s.request == .manual(percent: 100, until: wall(FanSafety.maxDuration)))
+        #expect(s.deadline == at(FanSafety.maxDuration))
         #expect(FanSafety.maxDuration == 3600)
 
-        s.apply(.manual(percent: -20, until: at(60)), now: t0)
-        #expect(s.request == .manual(percent: 0, until: at(60)))
+        s.setManual(percent: -20, seconds: 60, now: t0, wallClock: w0)
+        #expect(s.request == .manual(percent: 0, until: wall(60)))
+        #expect(s.deadline == at(60))
 
-        s.apply(.manual(percent: .nan, until: at(60)), now: t0)
-        #expect(s.request == .manual(percent: 0, until: at(60)))
+        s.setManual(percent: .nan, seconds: 60, now: t0, wallClock: w0)
+        #expect(s.request == .manual(percent: 0, until: wall(60)))
+
+        s.setManual(percent: 50, seconds: .nan, now: t0, wallClock: w0)
+        #expect(s.deadline == t0)
+        #expect(s.tick(now: t0, chipTemperature: 50) == .expired)
     }
 
-    @Test func applyCountsAsHeartbeatAndResetsOverheat() {
+    @Test func manualRequestCountsAsHeartbeat() {
         var s = manual(20)
-        #expect(run(&s, from: 0, to: 5, temperature: 96) == nil)
-        s.apply(.manual(percent: 30, until: at(600)), now: at(9))
-        #expect(s.hotSince == nil)
+        s.setManual(percent: 30, seconds: 591, now: at(9), wallClock: wall(9))
         #expect(s.lastHeartbeat == at(9))
         #expect(s.tick(now: at(18.9), chipTemperature: 50) == nil)
+        #expect(s.tick(now: at(19.1), chipTemperature: 50) == .noHeartbeat)
+    }
+
+    /// I4: a caller that keeps re-sending a low speed (the slider, "+10 min", or a hostile
+    /// peer) must not hold that speed through a hot chip.
+    @Test func resendingALowSpeedKeepsTheOverheatHold() {
+        var s = manual(0)
+        for second in 0 ... 9 {
+            if second > 0, second % 3 == 0 {
+                s.setManual(percent: Double(second), seconds: 600, now: at(Double(second)), wallClock: wall(Double(second)))
+            }
+            #expect(s.tick(now: at(Double(second)), chipTemperature: 98) == nil)
+        }
+        #expect(s.hotSince == t0)
+        s.setManual(percent: 99, seconds: 600, now: at(9.5), wallClock: wall(9.5))
+        #expect(s.tick(now: at(10), chipTemperature: 98) == .overheat)
+        #expect(s.request == .automatic)
+    }
+
+    @Test func resendingALowSpeedKeepsTheBlindSensorHold() {
+        var s = manual(20)
+        for second in 0 ... 9 {
+            s.setManual(percent: 20, seconds: 600, now: at(Double(second)), wallClock: wall(Double(second)))
+            #expect(s.tick(now: at(Double(second)), chipTemperature: nil) == nil)
+        }
+        #expect(s.blindSince == t0)
+        s.setManual(percent: 20, seconds: 600, now: at(10), wallClock: wall(10))
+        #expect(s.tick(now: at(10), chipTemperature: nil) == .overheat)
+    }
+
+    @Test func fullSpeedOrAutomaticClearsTheHolds() {
+        var full = manual(20)
+        #expect(run(&full, from: 0, to: 5, temperature: 96) == nil)
+        #expect(full.hotSince == t0)
+        full.setManual(percent: 100, seconds: 600, now: at(6), wallClock: wall(6))
+        #expect(full.hotSince == nil)
+
+        var blind = manual(20)
+        #expect(run(&blind, from: 0, to: 5, temperature: nil) == nil)
+        #expect(blind.blindSince == t0)
+        blind.setManual(percent: 150, seconds: 600, now: at(6), wallClock: wall(6))
+        #expect(blind.blindSince == nil)
+
+        var auto = manual(20)
+        #expect(run(&auto, from: 0, to: 5, temperature: 96) == nil)
+        auto.setAutomatic(now: at(6))
+        #expect(auto.hotSince == nil)
+        // A new low request after automatic starts a fresh hold.
+        auto.setManual(percent: 20, seconds: 600, now: at(7), wallClock: wall(7))
+        #expect(run(&auto, from: 7, to: 16, temperature: 96) == nil)
+        #expect(run(&auto, from: 17, to: 17, temperature: 96) == .overheat)
+    }
+
+    /// I1: no timer can be trusted once time has been seen going backwards.
+    @Test func timeGoingBackwardsReverts() {
+        var s = manual()
+        #expect(run(&s, from: 1, to: 5, temperature: 50) == nil)
+        #expect(s.tick(now: at(-3600), chipTemperature: 50) == .noHeartbeat)
+        #expect(s.request == .automatic)
+        #expect(s.deadline == nil)
+
+        // Seen in a heartbeat only, with the tick back past the old time: still reverts.
+        var beat = manual()
+        #expect(run(&beat, from: 1, to: 5, temperature: 50) == nil)
+        beat.heartbeat(now: at(2))
+        #expect(beat.tick(now: at(6), chipTemperature: 50) == .noHeartbeat)
+
+        // Seen in a new request: that request does not survive the next tick.
+        var again = manual()
+        #expect(run(&again, from: 1, to: 5, temperature: 50) == nil)
+        again.setManual(percent: 30, seconds: 600, now: at(-50), wallClock: wall(5))
+        #expect(again.tick(now: at(-49), chipTemperature: 50) == .noHeartbeat)
+
+        // In automatic there is nothing to revert, and the new time becomes the baseline.
+        var idle = FanSafety(now: t0)
+        #expect(idle.tick(now: at(-100), chipTemperature: 50) == nil)
+        idle.setManual(percent: 50, seconds: 600, now: at(-99), wallClock: w0)
+        #expect(idle.tick(now: at(-98), chipTemperature: 50) == nil)
+        #expect(idle.request != .automatic)
+    }
+
+    /// M6: `FNum` is converted without trapping and never above 16.
+    @Test func fanCountIsClamped() {
+        #expect(FanSafety.fanCount(2) == 2)
+        #expect(FanSafety.fanCount(0) == 0)
+        #expect(FanSafety.fanCount(-3) == 0)
+        #expect(FanSafety.fanCount(1e12) == 16)
+        #expect(FanSafety.fanCount(.infinity) == nil)
+        #expect(FanSafety.fanCount(-.infinity) == nil)
+        #expect(FanSafety.fanCount(.nan) == nil)
     }
 
     @Test func automaticNeverReverts() {
@@ -138,7 +235,7 @@ struct FanSafetyTests {
         #expect(s.willSleep() == nil)
 
         var back = manual()
-        back.apply(.automatic, now: at(5))
+        back.setAutomatic(now: at(5))
         #expect(back.tick(now: at(100), chipTemperature: 120) == nil)
     }
 
@@ -149,11 +246,11 @@ struct FanSafetyTests {
         let current = FanHelperStatus(version: FanHelperProtocol.version, mode: "automatic",
                                       percent: nil, until: nil, lastRevert: nil, writeMethod: "plain")
         #expect(!current.needsUpdate)
-        #expect(FanHelperProtocol.version == 2)
+        #expect(FanHelperProtocol.version == 3)
     }
 
     @Test func statusRoundTripsThroughJSON() throws {
-        let status = FanHelperStatus(version: 1, mode: "manual", percent: 40, until: at(60),
+        let status = FanHelperStatus(version: 1, mode: "manual", percent: 40, until: wall(60),
                                      lastRevert: RevertReason.overheat.rawValue, writeMethod: "plain")
         let decoded = try FanHelperStatus.decode(status.encoded())
         #expect(decoded == status)

@@ -46,8 +46,9 @@ nonisolated struct SensorTable {
         "Mac17,6": m5,
     ]
 
-    /// Keys that read a fixed value under any load (limits or setpoints, not sensors):
-    /// `Tf06` 99.3 °C, `Tf16` 99.6 °C and `TCMb` (up to 103 °C) on Mac17,6.
+    /// Keys left out of the die-sensor fallback on Mac17,6: `Tf06` (99.3 °C) and `Tf16` (99.6 °C)
+    /// read a fixed value under any load (limits or setpoints, not sensors), and `TCMb` (up to
+    /// 103 °C) is unidentified.
     static let constantKeys: Set<String> = ["Tf06", "Tf16", "TCMb"]
 
     private static let dieSensorPrefixes = ["Tp", "Tg", "Te", "Tf"]

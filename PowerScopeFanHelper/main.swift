@@ -42,9 +42,14 @@ nonisolated final class FanHelperEndpoint: NSObject, FanHelperXPC {
         onMain { FanEngine.shared.heartbeat() }
     }
 
-    /// Starts in order like the rest; the self-test itself runs for ~30 s and answers when done.
+    /// Registered in order like the rest (`startSelfTest` marks the test pending before this
+    /// block returns, so a `setManual` queued behind it is refused); the test itself runs for
+    /// ~30 s and answers when done.
     func selfTest(reply: @escaping @Sendable (String?) -> Void) {
-        onMain { Task { reply(await FanEngine.shared.selfTest()) } }
+        onMain {
+            let run = FanEngine.shared.startSelfTest()
+            Task { reply(await run.value) }
+        }
     }
 }
 
@@ -63,6 +68,7 @@ nonisolated final class ListenerDelegate: NSObject, NSXPCListenerDelegate {
 private let kMessageCanSystemSleep: UInt32 = 0xE000_0270
 private let kMessageSystemWillSleep: UInt32 = 0xE000_0280
 private let kMessageSystemHasPoweredOn: UInt32 = 0xE000_0300
+private let kMessageSystemWillPowerOn: UInt32 = 0xE000_0320
 
 /// The root power domain connection, needed to acknowledge sleep.
 nonisolated(unsafe) var rootPowerPort: io_connect_t = 0
@@ -76,7 +82,9 @@ private let powerCallback: IOServiceInterestCallback = { _, _, messageType, argu
         case kMessageSystemWillSleep:
             FanEngine.shared.willSleep()
             IOAllowPowerChange(rootPowerPort, Int(bitPattern: argument))
-        case kMessageSystemHasPoweredOn:
+        case kMessageSystemWillPowerOn, kMessageSystemHasPoweredOn:
+            // Both mean the Mac is awake again; `didWake` is idempotent, and taking either one
+            // keeps a single lost message from leaving `setManual` refused.
             FanEngine.shared.didWake()
         default:
             break

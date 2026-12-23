@@ -3,10 +3,13 @@ import IOKit
 
 /// AppleSMC client that can write fan keys. Writing needs root; this runs only in the helper.
 ///
-/// Same wire format as the reader (`SMC`) and the Task 6 spike: an 80-byte SMCKeyData_t through
+/// Same wire format as the reader (`SMC`) and the fan-write spike (`scripts/fan-spike.swift`): an 80-byte SMCKeyData_t through
 /// selector 2. A write (command 6) always uses the key's own size and is refused unless the key's
-/// type (from command 9) is the one expected: `F<n>md` and `Ftst` must be `ui8 `/1 and `F<n>Tg`
-/// must be `flt `/4 (little-endian Float32 on Apple Silicon).
+/// type (from command 9) is the one expected: `F<n>md` (or `F<n>Md`) and `Ftst` must be `ui8 `/1
+/// and `F<n>Tg` must be `flt `/4 (little-endian Float32 on Apple Silicon).
+///
+/// A connection that could not be opened is opened again on the next call, so an SMC that was
+/// not ready when the helper started does not stay unavailable.
 final class SMCWriter: FanSMCWriting {
     struct KeyInfo: Equatable {
         let size: UInt32
@@ -43,13 +46,22 @@ final class SMCWriter: FanSMCWriting {
     private var infoCache: [String: KeyInfo] = [:]
 
     init() {
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
-        guard service != 0 else { return }
-        defer { IOObjectRelease(service) }
-        if IOServiceOpen(service, mach_task_self_, 0, &connection) != KERN_SUCCESS { connection = 0 }
+        open()
     }
 
-    var isAvailable: Bool { connection != 0 }
+    /// Opens the connection unless it is already open. Returns whether it is open now.
+    @discardableResult
+    private func open() -> Bool {
+        if connection != 0 { return true }
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+        guard service != 0 else { return false }
+        defer { IOObjectRelease(service) }
+        if IOServiceOpen(service, mach_task_self_, 0, &connection) != KERN_SUCCESS { connection = 0 }
+        return connection != 0
+    }
+
+    /// Tries to open the connection if it is not open yet.
+    var isAvailable: Bool { open() }
 
     // MARK: Reading
 
@@ -80,7 +92,7 @@ final class SMCWriter: FanSMCWriting {
 
     // MARK: Writing
 
-    /// Writes a one-byte unsigned value (`F<n>md`, `Ftst`).
+    /// Writes a one-byte unsigned value (the fan mode key, `Ftst`).
     func writeUInt8(_ key: String, _ value: UInt8) throws {
         let info = try expect(key, type: "ui8 ", size: 1)
         try write(key, [value], size: info.size)
@@ -94,7 +106,7 @@ final class SMCWriter: FanSMCWriting {
     }
 
     private func expect(_ key: String, type: String, size: UInt32) throws -> KeyInfo {
-        guard connection != 0 else { throw WriteError.unavailable }
+        guard open() else { throw WriteError.unavailable }
         guard let info = info(key) else { throw WriteError.missingKey(key) }
         guard info.type == type, info.size == size else { throw WriteError.unexpectedType(key, info) }
         return info
@@ -112,7 +124,7 @@ final class SMCWriter: FanSMCWriting {
     }
 
     private func call(_ input: [UInt8]) -> [UInt8]? {
-        guard connection != 0 else { return nil }
+        guard open() else { return nil }
         var input = input
         var output = [UInt8](repeating: 0, count: 80)
         var outputSize = 80
