@@ -47,7 +47,20 @@ jobs:
           .github/scripts/xcodebuild-filtered.sh "error:|BUILD" \
             -project PowerScope.xcodeproj -scheme PowerScope -configuration Release \
             -derivedDataPath build/DerivedData build
-          ditto -c -k --keepParent build/DerivedData/Build/Products/Release/PowerScope.app "PowerScope-$TAG.zip"
+          app=build/DerivedData/Build/Products/Release/PowerScope.app
+          helper="$app/Contents/Library/LaunchServices/local.powerscope.fanhelper"
+          codesign --verify --deep --strict "$app"
+          # The debugging entitlement would let any process of the same user act as PowerScope
+          # towards the root fan helper, so a release must not carry it.
+          for binary in "$app" "$helper"; do
+            if codesign -d --entitlements - --xml "$binary" 2>/dev/null | grep -q "get-task-allow"; then
+              echo "error: $binary is signed with get-task-allow"
+              exit 1
+            fi
+          done
+          # No resource forks, extended attributes or quarantine data in the archive, so the
+          # signature also verifies after extracting with unzip.
+          ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "PowerScope-$TAG.zip"
           shasum -a 256 "PowerScope-$TAG.zip" > "PowerScope-$TAG.zip.sha256"
 
       - name: Publish release
