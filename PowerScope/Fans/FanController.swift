@@ -142,7 +142,8 @@ final class FanController {
         let controller = FanController(
             client: client, runner: OsascriptRunner(),
             isInstalled: isInstalled,
-            hasFans: { [weak monitor] in !(monitor?.thermal.fans.isEmpty ?? true) },
+            // Sticky: one failed fan read must not flip the page to "no fans".
+            hasFans: { [weak monitor] in monitor?.hasFans ?? false },
             executablePath: executable, embeddedHelperPath: helper)
         // Live (1 Hz) chip and fan readings while a mode runs.
         monitor.fanModeActive = { [weak controller] in controller.map { $0.mode != .automatic } ?? false }

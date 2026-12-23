@@ -58,7 +58,7 @@ final class XPCFanHelperClient: FanHelperClient {
     }
 
     static let requestTimeout: TimeInterval = 5
-    /// The self-test can take ~30 s (two methods × 12 s, plus settling).
+    /// The self-test can take ~40 s (two methods × 12 s, the wait after `Ftst`, plus settling).
     static let selfTestTimeout: TimeInterval = 120
 
     private func current() -> NSXPCConnection {
