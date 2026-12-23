@@ -1,12 +1,12 @@
 #!/usr/bin/env swift
 //
-// fan-spike.swift — PowerScope Task 6 spike: can this Mac's fans be driven by writing SMC keys?
+// fan-spike.swift — PowerScope's fan-write spike: can this Mac's fans be driven by writing SMC keys?
 //
 // What it does (write mode, root only):
 //   1. Reads FNum, F0md, F0Ac, F0Mn, F0Mx and checks key types with SMC command 9.
 //   2. Method A: writes F0md = 1 and F0Tg = whichever of min + 0.25·(max − min) and
 //      min + 0.75·(max − min) is farther from F0Ac read just before the write (clamped to
-//      [F0Mn, F0Mx]; overrides the brief's 0.5 target), then holds for 10 s,
+//      [F0Mn, F0Mx], so the fan always has to move), then holds for 10 s,
 //      printing elapsed, F0Ac, F0Tg and F0md once per second. Restores F0md = 0.
 //   3. Restores automatic and waits 5 s so the fan settles, printing F0Ac.
 //   4. Method B: same as A, but first writes Ftst = 1 (only if Ftst exists and is ui8),
@@ -21,6 +21,8 @@
 // SIGSEGV/SIGBUS). Restoring means F<n>md = 0 for every fan touched, then Ftst = 0 if set.
 // SIGPIPE is ignored, so a closed output pipe (e.g. `| tee` killed by Ctrl-C) cannot kill the
 // process before it restores; restores always write first and print afterwards.
+// SIGTSTP, SIGTTIN and SIGTTOU are ignored in write mode, so Ctrl-Z (or terminal I/O from the
+// background) cannot stop the process while it holds a fan at a fixed target.
 // NOT covered: SIGKILL (kill -9, Force Quit) and power loss cannot be caught and may leave
 // F0md = 1 (fan held at a fixed target). Recover with:
 //   sudo swift scripts/fan-spike.swift --restore     (or reboot)
@@ -221,8 +223,9 @@ func installSafetyHandlers() {
         source.setEventHandler {
             stateLock.lock()
             aborting = true
-            restoreAutomatic(verbose: false) // restore before any output
-            print("\nCaught signal \(sig) — restored automatic fan control.")
+            let restored = restoreAutomatic(verbose: false) // restore before any output
+            print(restored ? "\nCaught signal \(sig) — restored automatic fan control."
+                           : "\nCaught signal \(sig) — RESTORING AUTOMATIC FAN CONTROL FAILED (see above).")
             restoreAutomatic(verbose: true)
             printFinalModes()
             exit(128 + sig)
@@ -231,6 +234,9 @@ func installSafetyHandlers() {
         signalSources.append(source)
     }
     for sig in [SIGABRT, SIGILL, SIGTRAP, SIGSEGV, SIGBUS] { signal(sig, crashHandler) }
+    // A stopped process cannot restore: do not let Ctrl-Z, or terminal I/O from the background,
+    // stop it while a fan is held.
+    for sig in [SIGTSTP, SIGTTIN, SIGTTOU] { signal(sig, SIG_IGN) }
     atexit { restoreAutomatic(verbose: false) }
 }
 

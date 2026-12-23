@@ -309,7 +309,7 @@ struct PDState {
         guard IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent) == KERN_SUCCESS else { return "" }
         defer { IOObjectRelease(parent) }
         // Port nodes are named like "Port-USB-C"; the "@3" location is separate.
-        var location = [CChar](repeating: 0, count: 64)
+        var location = [CChar](repeating: 0, count: 128)   // io_name_t
         let base = name(of: parent)
         if IORegistryEntryGetLocationInPlane(parent, kIOServicePlane, &location) == KERN_SUCCESS {
             return "\(base)@\(String(cString: location))"

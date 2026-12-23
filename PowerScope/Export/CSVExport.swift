@@ -31,6 +31,12 @@ enum CSVExport {
         return csv(header: header, rows: rows)
     }
 
+    /// A byte order mark. The event details contain "→", "≤" and "×"; without the mark Excel
+    /// reads a double-clicked CSV in the system's legacy encoding and shows them garbled.
+    static let byteOrderMark = "\u{FEFF}"
+
+    /// The PD event log, starting with a UTF-8 byte order mark (see `byteOrderMark`). The
+    /// history CSV is plain ASCII and has none.
     static func events(_ events: [PDEvent]) -> String {
         let header = ["first_seen", "last_seen", "event", "port", "count", "detail", "voltage_v", "current_a"]
         let rows = events.sorted { $0.firstDate < $1.firstDate }.map { e in
@@ -40,7 +46,7 @@ enum CSVExport {
                 number(e.voltage.map { Double($0) / 1000 }, 2), number(e.current.map { Double($0) / 1000 }, 2),
             ]
         }
-        return csv(header: header, rows: rows)
+        return byteOrderMark + csv(header: header, rows: rows)
     }
 
     // MARK: Formatting

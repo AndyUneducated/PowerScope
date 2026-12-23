@@ -3,10 +3,20 @@ import IOKit
 
 /// Minimal read-only client for the System Management Controller (AppleSMC).
 /// Reading sensor keys does not need root on Apple Silicon.
+///
+/// Apple Silicon only: the key set and the byte order of the values differ on Intel (`B0AV`
+/// is a big-endian `ui16` there), so on any other architecture the SMC is never opened and
+/// every read is empty rather than wrong.
 final class SMC {
-    static let shared = SMC()
+    static let shared = SMC(open: SMC.openAppleSMC)
+
+    /// A failed open is tried again on a later read, at most this often.
+    static let retryInterval: TimeInterval = 1
 
     private var connection: io_connect_t = 0
+    private let open: () -> io_connect_t
+    private let uptime: () -> TimeInterval
+    private var lastOpenAttempt = -TimeInterval.infinity
     private var keyInfo: [UInt32: (size: UInt32, type: UInt32)] = [:]
     private var cachedKeys: [String]?
 
@@ -27,14 +37,42 @@ final class SMC {
         case readIndex = 8
     }
 
-    private init() {
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
-        guard service != 0 else { return }
-        defer { IOObjectRelease(service) }
-        if IOServiceOpen(service, mach_task_self_, 0, &connection) != KERN_SUCCESS { connection = 0 }
+    /// - Parameters:
+    ///   - open: opens the user client and returns the connection, or 0 when it cannot.
+    ///   - uptime: seconds on a clock that does not go back, to space out the retries.
+    init(open: @escaping () -> io_connect_t,
+         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.open = open
+        self.uptime = uptime
+        _ = connect()
     }
 
-    var isAvailable: Bool { connection != 0 }
+    /// A connection to AppleSMC, or 0 when the service is missing, the open fails, or this is
+    /// not Apple Silicon.
+    nonisolated static func openAppleSMC() -> io_connect_t {
+        #if arch(arm64)
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+        guard service != 0 else { return 0 }
+        defer { IOObjectRelease(service) }
+        var connection: io_connect_t = 0
+        return IOServiceOpen(service, mach_task_self_, 0, &connection) == KERN_SUCCESS ? connection : 0
+        #else
+        return 0
+        #endif
+    }
+
+    /// True with an open connection. Without one, opens it, unless that was tried less than
+    /// `retryInterval` ago: an SMC that could not be opened at launch is picked up later.
+    private func connect() -> Bool {
+        if connection != 0 { return true }
+        let now = uptime()
+        guard now - lastOpenAttempt >= Self.retryInterval else { return false }
+        lastOpenAttempt = now
+        connection = open()
+        return connection != 0
+    }
+
+    var isAvailable: Bool { connect() }
 
     /// Reads a numeric key. Returns nil if the key does not exist or has an unsupported type.
     func value(_ key: String) -> Double? {
@@ -44,7 +82,7 @@ final class SMC {
 
     /// Raw bytes and four-char type of a key, for types `decode` does not handle.
     func rawValue(_ key: String) -> (type: String, bytes: [UInt8])? {
-        guard connection != 0, let code = fourCC(key), let info = info(for: code) else { return nil }
+        guard connect(), let code = fourCC(key), let info = info(for: code) else { return nil }
         var input = [UInt8](repeating: 0, count: 80)
         write(code, into: &input, at: Offset.key)
         write(info.size, into: &input, at: Offset.dataSize)
@@ -66,7 +104,7 @@ final class SMC {
 
     /// Key name at the given index, or nil past the end / on failure.
     func key(at index: Int) -> String? {
-        guard connection != 0, index >= 0 else { return nil }
+        guard connect(), index >= 0 else { return nil }
         var input = [UInt8](repeating: 0, count: 80)
         write(UInt32(index), into: &input, at: Offset.index)
         input[Offset.command] = Command.readIndex.rawValue

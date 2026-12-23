@@ -94,10 +94,36 @@ struct CSVExportTests {
                             detail: "20.00 V, PDO 4 → 28.00 V", voltage: 28000, current: nil)
         let lines = CSVExport.events([late, early]).split(separator: "\n").map(String.init)
         #expect(lines.count == 3)
+        #expect(lines[0] == "\u{FEFF}first_seen,last_seen,event,port,count,detail,voltage_v,current_a")
         #expect(lines[1].contains("Contract changed"))
         #expect(lines[1].contains("\"20.00 V, PDO 4 → 28.00 V\""))
         #expect(lines[2].contains("Hard reset"))
         #expect(lines[2].hasSuffix("20.00,4.70"))
+    }
+}
+
+@Suite("CSV encoding")
+struct CSVEncodingTests {
+    /// Review M4: event details contain "→", "≤" and "×". Excel only reads a double-clicked
+    /// CSV as UTF-8 when it starts with a byte order mark.
+    @Test func eventsFileStartsWithAByteOrderMark() {
+        let event = PDEvent(date: Date(timeIntervalSince1970: 1000), kind: .changed, port: 1, count: 1,
+                            detail: "20.00 V, PDO 4 → 28.00 V", voltage: 28000, current: nil)
+        let data = Data(CSVExport.events([event]).utf8)
+        #expect(Array(data.prefix(3)) == [0xEF, 0xBB, 0xBF])
+        // Once, at the start only.
+        #expect(CSVExport.events([event]).unicodeScalars.filter { $0 == "\u{FEFF}" }.count == 1)
+        #expect(Array(Data(CSVExport.events([]).utf8).prefix(3)) == [0xEF, 0xBB, 0xBF])
+    }
+
+    /// The history CSV is ASCII and stays as it was, for scripts that read it.
+    @Test func historyFileIsPlainASCII() {
+        let point = HistoryPoint(date: Date(timeIntervalSince1970: 1_795_500_000), percent: 44, voltage: 12,
+                                 current: 1, batteryPower: 10, inputPower: 20, systemLoad: 10,
+                                 temperature: 36.7, isCharging: true, onExternalPower: true)
+        let csv = CSVExport.history([point])
+        #expect(csv.hasPrefix("timestamp,"))
+        #expect(csv.utf8.allSatisfy { $0 < 0x80 })
     }
 }
 
