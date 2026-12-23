@@ -38,6 +38,21 @@ enum HistoryMetric: String, CaseIterable, Identifiable {
     case power, current, voltage, inputVoltage, percent, temperature, chipTemperature, fanSpeed
     var id: Self { self }
 
+    /// The metrics this Mac can have history for, in display order. History is recorded only
+    /// on a Mac with a battery; chip temperature only where the chip's sensors are known
+    /// (`SensorTable`); fan speed only with fans. A chart for anything else would stay empty
+    /// for good, so it is not offered.
+    nonisolated static func available(hasBattery: Bool, hasChipSensorTable: Bool, hasFans: Bool) -> [HistoryMetric] {
+        guard hasBattery else { return [] }
+        return allCases.filter {
+            switch $0 {
+            case .chipTemperature: hasChipSensorTable
+            case .fanSpeed: hasFans
+            default: true
+            }
+        }
+    }
+
     var title: String {
         switch self {
         case .power: "Power"
@@ -174,6 +189,41 @@ enum ChartData {
     }
 }
 
+/// What a chart says while it has nothing to draw: only a metric this Mac can record is
+/// promised to fill in.
+nonisolated enum HistoryEmptyState {
+    static let noBattery = (title: "No history on this Mac",
+                            detail: "PowerScope records history only on a Mac with a battery, and this Mac has none.")
+
+    static func message(for metric: HistoryMetric, hasBattery: Bool, hasChipSensorTable: Bool,
+                        hasFans: Bool) -> (title: String, detail: String) {
+        guard hasBattery else { return noBattery }
+        let available = HistoryMetric.available(hasBattery: hasBattery, hasChipSensorTable: hasChipSensorTable,
+                                                hasFans: hasFans)
+        if available.contains(metric) {
+            return ("No history yet",
+                    "PowerScope stores a reading window every 5 seconds while it runs. Check back shortly.")
+        }
+        return switch metric {
+        case .chipTemperature:
+            ("No chip temperature history",
+             "PowerScope does not know this Mac model's chip sensors, so it records no chip temperature.")
+        case .fanSpeed:
+            ("No fan history", "This Mac has no fans.")
+        default:
+            ("No history", "This is not recorded on this Mac.")
+        }
+    }
+}
+
+extension BatteryMonitor {
+    /// The history metrics to offer on this Mac (`HistoryMetric.available`).
+    var availableMetrics: [HistoryMetric] {
+        HistoryMetric.available(hasBattery: snapshot.hasBattery, hasChipSensorTable: hasChipSensorTable,
+                                hasFans: hasFans)
+    }
+}
+
 struct HistoryChart: View {
     @Environment(BatteryMonitor.self) private var monitor
     /// Read only so the chart redraws when the unit changes; `HistoryMetric` applies it.
@@ -192,8 +242,11 @@ struct HistoryChart: View {
                                       maxBuckets: compact ? 180 : 360)
 
         if points.isEmpty {
-            ContentUnavailableView("No history yet", systemImage: "chart.xyaxis.line",
-                                   description: Text("PowerScope stores a reading window every 5 seconds while it runs. Check back shortly."))
+            let message = HistoryEmptyState.message(for: metric, hasBattery: monitor.snapshot.hasBattery,
+                                                    hasChipSensorTable: monitor.hasChipSensorTable,
+                                                    hasFans: monitor.hasFans)
+            ContentUnavailableView(message.title, systemImage: "chart.xyaxis.line",
+                                   description: Text(message.detail))
         } else {
             Chart {
                 ForEach(points.filter { $0.low != nil }) { p in

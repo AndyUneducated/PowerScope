@@ -1,6 +1,31 @@
 import AppKit
 import SwiftUI
 
+/// How this process was started.
+nonisolated enum RunContext {
+    /// True when the app is the host of a test run (`xcodebuild test`, Xcode's Test action):
+    /// the test runner sets this variable for hosted XCTest and Swift Testing runs. The app
+    /// then keeps its hands off everything that belongs to the user: the history store, the
+    /// preferences, the battery notifications and the root fan helper.
+    static let isTestRun = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+}
+
+/// A fan helper that is never there, for the test host: it opens no XPC connection.
+private final class AbsentFanHelper: FanHelperClient {
+    var onDisconnect: (() -> Void)?
+    func setAutomatic() async throws -> String? { throw FanHelperClientError.unavailable }
+    func setManual(percent: Double, seconds: Double) async throws -> String? { throw FanHelperClientError.unavailable }
+    func status() async throws -> FanHelperStatus { throw FanHelperClientError.unavailable }
+    func heartbeat() {}
+    func selfTest() async throws -> String? { throw FanHelperClientError.unavailable }
+    func reset() {}
+}
+
+/// Never asks for the admin password.
+private final class AbsentRunner: PrivilegedRunner {
+    func run(shellScript: String) async throws { throw FanControlError.cancelled }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Keep sampling from the menu bar after the main window is closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -32,7 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 1.4 had a "Hide Dock icon" switch; the Dock icon now follows the window by itself.
-        UserDefaults.standard.removeObject(forKey: "general.hideDockIcon")
+        // (Not from a test run: the test host shares the app's preferences.)
+        if !RunContext.isTestRun {
+            UserDefaults.standard.removeObject(forKey: "general.hideDockIcon")
+        }
 
         // The app starts without a Dock icon (LSUIElement) and shows one while a window is open.
         let center = NotificationCenter.default
@@ -114,9 +142,17 @@ struct PowerScopeApp: App {
     @State private var fans: FanController
 
     init() {
-        let monitor = BatteryMonitor()
+        let monitor = BatteryMonitor.live()
         _monitor = State(initialValue: monitor)
-        let fans = FanController.live(monitor: monitor)
+        let fans: FanController
+        if RunContext.isTestRun {
+            // Never started and without a real client: the installed helper is not contacted.
+            fans = FanController(client: AbsentFanHelper(), runner: AbsentRunner(), isInstalled: { false },
+                                 hasFans: { false }, executablePath: "", embeddedHelperPath: "")
+            NSLog("PowerScope: hosted test run. History store in memory, no polling, fan helper not contacted.")
+        } else {
+            fans = FanController.live(monitor: monitor)
+        }
         _fans = State(initialValue: fans)
         AppDelegate.prepareToQuit = { await fans.prepareToQuit() }
     }

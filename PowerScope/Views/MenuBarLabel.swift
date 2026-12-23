@@ -63,14 +63,18 @@ struct MenuBarLabel: View {
 
 enum MenuBarImage {
     /// Between the icon and the text, and between parts of the text.
-    private static let spacing: CGFloat = 4
+    nonisolated private static let spacing: CGFloat = 4
 
     /// Fixed-width digits at the menu bar's own text size.
-    static let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
+    static let font = font(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize)
 
-    private static func icon(_ symbol: String) -> NSImage? {
+    nonisolated private static func font(ofSize pointSize: CGFloat) -> NSFont {
+        NSFont.monospacedDigitSystemFont(ofSize: pointSize, weight: .regular)
+    }
+
+    nonisolated private static func icon(_ symbol: String, pointSize: CGFloat) -> NSImage? {
         NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: font.pointSize, weight: .regular))
+            .withSymbolConfiguration(.init(pointSize: pointSize, weight: .regular))
     }
 
     static func textWidth(_ text: String) -> CGFloat {
@@ -83,11 +87,10 @@ enum MenuBarImage {
     static func make(symbol: String, segments: [MenuBarSegment],
                      widths: MenuBarWidths? = nil, at now: Date = .now) -> NSImage {
         let font = font
-        let icon = icon(symbol)
-        let iconSize = icon?.size ?? .zero
+        let pointSize = font.pointSize
+        let iconSize = icon(symbol, pointSize: pointSize)?.size ?? .zero
         let ownIconWidth = ceil(iconSize.width)
         let iconWidth = widths?.reserve(ownIconWidth, for: "icon", at: now) ?? ownIconWidth
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
         let boxes = segments.map { segment in
             let own = textWidth(segment.text)
             return widths?.reserve(own, for: segment.format, at: now) ?? own
@@ -96,21 +99,40 @@ enum MenuBarImage {
         let textHeight = ceil(font.ascender - font.descender)
         let height = max(ceil(iconSize.height), textHeight, 16)
 
-        let image = NSImage(size: NSSize(width: max(width, 1), height: height), flipped: false) { _ in
-            icon?.draw(in: NSRect(x: (iconWidth - iconSize.width) / 2, y: (height - iconSize.height) / 2,
-                                  width: iconSize.width, height: iconSize.height))
-            var x = iconWidth
-            for (segment, box) in zip(segments, boxes) {
-                x += spacing
-                let size = (segment.text as NSString).size(withAttributes: attributes)
-                (segment.text as NSString).draw(at: NSPoint(x: x + box - ceil(size.width), y: (height - size.height) / 2),
-                                                withAttributes: attributes)
-                x += box
-            }
+        // AppKit may call the drawing handler "on whatever thread the image itself is drawn on"
+        // (NSImage.h). A closure written here would be main-actor isolated and trap off the
+        // main thread, so the handler is `@Sendable`, captures only values and draws in a
+        // nonisolated function.
+        let texts = segments.map(\.text)
+        let draw: @Sendable (NSRect) -> Bool = { _ in
+            drawContents(symbol: symbol, texts: texts, boxes: boxes, iconWidth: iconWidth,
+                         height: height, pointSize: pointSize)
             return true
         }
+        let image = NSImage(size: NSSize(width: max(width, 1), height: height), flipped: false,
+                            drawingHandler: draw)
         image.isTemplate = true
         return image
+    }
+
+    /// Draws the icon, centred in `iconWidth`, then each text right-aligned in its box.
+    nonisolated private static func drawContents(symbol: String, texts: [String], boxes: [CGFloat],
+                                                 iconWidth: CGFloat, height: CGFloat, pointSize: CGFloat) {
+        let attributes: [NSAttributedString.Key: Any] = [.font: font(ofSize: pointSize),
+                                                         .foregroundColor: NSColor.black]
+        if let icon = icon(symbol, pointSize: pointSize) {
+            let iconSize = icon.size
+            icon.draw(in: NSRect(x: (iconWidth - iconSize.width) / 2, y: (height - iconSize.height) / 2,
+                                 width: iconSize.width, height: iconSize.height))
+        }
+        var x = iconWidth
+        for (text, box) in zip(texts, boxes) {
+            x += spacing
+            let size = (text as NSString).size(withAttributes: attributes)
+            (text as NSString).draw(at: NSPoint(x: x + box - ceil(size.width), y: (height - size.height) / 2),
+                                    withAttributes: attributes)
+            x += box
+        }
     }
 }
 

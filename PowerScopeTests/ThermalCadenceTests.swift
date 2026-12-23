@@ -6,7 +6,7 @@ import Testing
 /// live (Cooling page, the open menu bar panel, Raw Data) or a fan mode runs; otherwise every
 /// 5 s, which is what history needs.
 struct ThermalCadenceTests {
-    private let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
+    private let t0: TimeInterval = 1_000_000
 
     @Test func intervalFollowsDemand() {
         #expect(ThermalDemand().interval == 5)
@@ -25,7 +25,7 @@ struct ThermalCadenceTests {
         var steps: [(TimeInterval, SamplingClock.Step)] = []
         var t: TimeInterval = every
         while t <= Double(seconds) + 0.001 {
-            steps.append((t, clock.step(now: t0.addingTimeInterval(t), demand: demand, hasBattery: hasBattery)))
+            steps.append((t, clock.step(now: t0 + t, demand: demand, hasBattery: hasBattery)))
             t += every
         }
         return steps
@@ -55,10 +55,10 @@ struct ThermalCadenceTests {
     @Test func extraTicksDoNotAddReads() {
         var clock = SamplingClock(windowStart: t0)
         let live = ThermalDemand(panel: true)
-        #expect(clock.step(now: t0.addingTimeInterval(1), demand: live, hasBattery: true).readThermal)
-        #expect(!clock.step(now: t0.addingTimeInterval(1.3), demand: live, hasBattery: true).readThermal)
-        #expect(clock.step(now: t0.addingTimeInterval(2), demand: live, hasBattery: true).readThermal)
-        #expect(!clock.step(now: t0.addingTimeInterval(3), demand: ThermalDemand(), hasBattery: true).readThermal)
+        #expect(clock.step(now: t0 + 1, demand: live, hasBattery: true).readThermal)
+        #expect(!clock.step(now: t0 + 1.3, demand: live, hasBattery: true).readThermal)
+        #expect(clock.step(now: t0 + 2, demand: live, hasBattery: true).readThermal)
+        #expect(!clock.step(now: t0 + 3, demand: ThermalDemand(), hasBattery: true).readThermal)
     }
 
     /// Without a battery there is no history window; the reading still refreshes every 5 s.
@@ -71,17 +71,47 @@ struct ThermalCadenceTests {
     /// A view that starts showing live values asks for a reading at once.
     @Test func becomingLiveReadsAtOnce() {
         var clock = SamplingClock(windowStart: t0)
-        _ = clock.step(now: t0.addingTimeInterval(1), demand: ThermalDemand(), hasBattery: true)
-        #expect(!clock.step(now: t0.addingTimeInterval(2), demand: ThermalDemand(), hasBattery: true).readThermal)
-        clock.didReadThermal(at: t0.addingTimeInterval(2.5))
-        #expect(!clock.step(now: t0.addingTimeInterval(3), demand: ThermalDemand(coolingPage: true), hasBattery: true).readThermal)
-        #expect(clock.step(now: t0.addingTimeInterval(3.5), demand: ThermalDemand(coolingPage: true), hasBattery: true).readThermal)
+        _ = clock.step(now: t0 + 1, demand: ThermalDemand(), hasBattery: true)
+        #expect(!clock.step(now: t0 + 2, demand: ThermalDemand(), hasBattery: true).readThermal)
+        clock.didReadThermal(at: t0 + 2.5)
+        #expect(!clock.step(now: t0 + 3, demand: ThermalDemand(coolingPage: true), hasBattery: true).readThermal)
+        #expect(clock.step(now: t0 + 3.5, demand: ThermalDemand(coolingPage: true), hasBattery: true).readThermal)
     }
 
     @Test func restartWindowMovesTheNextFlush() {
         var clock = SamplingClock(windowStart: t0)
-        clock.restartWindow(at: t0.addingTimeInterval(3))
-        #expect(!clock.step(now: t0.addingTimeInterval(5), demand: ThermalDemand(), hasBattery: true).flushHistory)
-        #expect(clock.step(now: t0.addingTimeInterval(8), demand: ThermalDemand(), hasBattery: true).flushHistory)
+        clock.restartWindow(at: t0 + 3)
+        #expect(!clock.step(now: t0 + 5, demand: ThermalDemand(), hasBattery: true).flushHistory)
+        #expect(clock.step(now: t0 + 8, demand: ThermalDemand(), hasBattery: true).flushHistory)
+    }
+
+    /// The first window after wake (or any long pause) must not be stamped "now" while it
+    /// averages readings from before the pause: the clock asks for them to be dropped and
+    /// starts a full new window.
+    @Test func longPauseDropsTheOpenWindow() {
+        var clock = SamplingClock(windowStart: t0)
+        for t in 1...3 {
+            let step = clock.step(now: t0 + Double(t), demand: ThermalDemand(), hasBattery: true)
+            #expect(!step.dropStaleWindow)
+        }
+        // The Mac slept for an hour.
+        let wake = t0 + 3603
+        let first = clock.step(now: wake, demand: ThermalDemand(), hasBattery: true)
+        #expect(first.dropStaleWindow)
+        #expect(!first.flushHistory)
+        #expect(first.readThermal)
+        // The next window is a full 5 s from the wake.
+        let steps = (1...5).map { clock.step(now: wake + Double($0), demand: ThermalDemand(), hasBattery: true) }
+        #expect(steps.map(\.flushHistory) == [false, false, false, false, true])
+        #expect(steps.allSatisfy { !$0.dropStaleWindow })
+    }
+
+    /// Ticks a few seconds late (a busy main thread) are not a pause.
+    @Test func lateTicksKeepTheWindow() {
+        var clock = SamplingClock(windowStart: t0)
+        _ = clock.step(now: t0 + 1, demand: ThermalDemand(), hasBattery: true)
+        let late = clock.step(now: t0 + 1 + SamplingClock.staleGap, demand: ThermalDemand(), hasBattery: true)
+        #expect(!late.dropStaleWindow)
+        #expect(late.flushHistory)
     }
 }

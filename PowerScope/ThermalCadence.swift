@@ -18,40 +18,64 @@ nonisolated struct ThermalDemand: Equatable, Sendable {
     var interval: TimeInterval { needsLive ? 1 : SamplingClock.historyInterval }
 }
 
+/// Seconds on a clock that only moves forward and keeps counting while the Mac sleeps. Unlike
+/// `Date` it does not follow changes to the system clock, so throttles and the sampling cadence
+/// measure with it and `Date` is kept for timestamps.
+nonisolated enum Monotonic {
+    static func now() -> TimeInterval {
+        Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+    }
+}
+
 /// Decides, tick by tick, whether `BatteryMonitor` reads the SMC's temperatures and fans and
 /// whether it closes the current 5 s history window. A closing window always gets a fresh
 /// thermal reading, so the history keeps its chip and fan values at the slow cadence.
+///
+/// Times are `Monotonic` seconds, not dates: a changed system clock neither stalls nor
+/// hurries the cadence.
 nonisolated struct SamplingClock: Sendable {
     static let historyInterval: TimeInterval = 5
     /// Ticks come about a second apart, give or take; a read or flush this early still counts.
     static let slack: TimeInterval = 0.25
 
+    /// A pause between ticks longer than this (sleep, a stalled process) ends the open window:
+    /// what it collected is from before the pause and must not be stored as a reading of now.
+    static let staleGap: TimeInterval = 10
+
     struct Step: Equatable, Sendable {
         var readThermal: Bool
         var flushHistory: Bool
+        /// The readings collected so far are from before a long pause: discard them. The
+        /// window has been restarted at this tick.
+        var dropStaleWindow = false
     }
 
-    private(set) var windowStart: Date
-    private(set) var lastThermalRead = Date.distantPast
+    private(set) var windowStart: TimeInterval
+    private var lastThermalRead: TimeInterval?
+    private var lastStep: TimeInterval
 
-    init(windowStart: Date) {
+    init(windowStart: TimeInterval) {
         self.windowStart = windowStart
+        lastStep = windowStart
     }
 
-    mutating func step(now: Date, demand: ThermalDemand, hasBattery: Bool) -> Step {
-        let flush = hasBattery && now.timeIntervalSince(windowStart) >= Self.historyInterval - Self.slack
-        let read = flush || now.timeIntervalSince(lastThermalRead) >= demand.interval - Self.slack
+    mutating func step(now: TimeInterval, demand: ThermalDemand, hasBattery: Bool) -> Step {
+        let stale = now - lastStep > Self.staleGap
+        lastStep = now
+        if stale { windowStart = now }
+        let flush = hasBattery && now - windowStart >= Self.historyInterval - Self.slack
+        let read = flush || lastThermalRead.map { now - $0 >= demand.interval - Self.slack } ?? true
         if read { lastThermalRead = now }
         if flush { windowStart = now }
-        return Step(readThermal: read, flushHistory: flush)
+        return Step(readThermal: read, flushHistory: flush, dropStaleWindow: stale)
     }
 
     /// A reading taken outside `step` (a view that just started showing live values).
-    mutating func didReadThermal(at date: Date) {
-        lastThermalRead = date
+    mutating func didReadThermal(at time: TimeInterval) {
+        lastThermalRead = time
     }
 
-    mutating func restartWindow(at date: Date) {
-        windowStart = date
+    mutating func restartWindow(at time: TimeInterval) {
+        windowStart = time
     }
 }

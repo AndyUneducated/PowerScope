@@ -173,7 +173,7 @@ struct PDLinkCard: View {
         let s = monitor.snapshot
         let recent = monitor.problemCount(within: 600)
         let hour = monitor.problemCount(within: 3600)
-        let total = monitor.events.filter(\.eventKind.isProblem).reduce(0) { $0 + $1.count }
+        let total = monitor.problemTotal
 
         HStack(spacing: 12) {
             MetricTile(title: "Issues, 10 min", value: "\(recent)", symbol: "exclamationmark.triangle",

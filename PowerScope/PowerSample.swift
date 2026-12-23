@@ -1,8 +1,10 @@
 import Foundation
 import SwiftData
 
-/// One persisted 5-second window. Readings are taken every second; each window stores
-/// the average plus the min/max so short dips and spikes are not averaged away.
+/// One persisted 5-second window. Battery and power readings are taken every second; each
+/// window stores the average plus the min/max so short dips and spikes are not averaged away.
+/// Chip temperature and fan speed are read every second only while shown live, otherwise once
+/// per window, so their statistics may rest on a single reading.
 @Model
 final class PowerSample {
     #Index<PowerSample>([\.timestamp])

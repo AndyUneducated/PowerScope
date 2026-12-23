@@ -130,7 +130,7 @@ struct OverviewPage: View {
 
     private var metricPicker: some View {
         Picker("Metric", selection: $metric) {
-            ForEach(HistoryMetric.allCases) { Text($0.title).tag($0) }
+            ForEach(monitor.availableMetrics) { Text($0.title).tag($0) }
         }
         .labelsHidden()
     }
@@ -218,12 +218,16 @@ struct OverviewPage: View {
             }
 
             Card(title: "Last Hour", symbol: "chart.xyaxis.line") {
-                // Segmented when there is room; a menu when the window is too narrow.
-                ViewThatFits(in: .horizontal) {
-                    metricPicker.pickerStyle(.segmented).fixedSize()
-                    metricPicker.pickerStyle(.menu).fixedSize()
+                let metrics = monitor.availableMetrics
+                if !metrics.isEmpty {
+                    // Segmented when there is room; a menu when the window is too narrow.
+                    ViewThatFits(in: .horizontal) {
+                        metricPicker.pickerStyle(.segmented).fixedSize()
+                        metricPicker.pickerStyle(.menu).fixedSize()
+                    }
                 }
-                HistoryChart(metric: metric, range: .hour)
+                // Without a battery the chart explains why it is empty.
+                HistoryChart(metric: metrics.contains(metric) ? metric : metrics.first ?? .power, range: .hour)
                     .frame(height: 230)
             }
         }
@@ -261,10 +265,18 @@ struct HistoryPage: View {
                 }
                 .fixedSize()
             }
-            Text("Read every 1 s · stored per 5 s (avg, min, max) · kept 7 days · \(monitor.history.count) windows")
+            let metrics = monitor.availableMetrics
+            Text(footer(metrics))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            ForEach(HistoryMetric.allCases) { metric in
+            if metrics.isEmpty {
+                let message = HistoryEmptyState.noBattery
+                Card {
+                    ContentUnavailableView(message.title, systemImage: "chart.xyaxis.line",
+                                           description: Text(message.detail))
+                }
+            }
+            ForEach(metrics) { metric in
                 Card(title: metric.title + " (\(metric.unit))", symbol: symbol(metric)) {
                     HistoryChart(metric: metric, range: range)
                         .frame(height: metric == .power || metric == .inputVoltage ? 240 : 170)
@@ -275,6 +287,15 @@ struct HistoryPage: View {
             Text("Database: \(BatteryMonitor.storeURL.path(percentEncoded: false))")
                 .font(.caption2).foregroundStyle(.tertiary).textSelection(.enabled)
         }
+    }
+
+    /// How the readings behind the charts are taken; chip temperature and fans have their own
+    /// cadence (every second only while shown live).
+    private func footer(_ metrics: [HistoryMetric]) -> String {
+        let thermal = metrics.contains(.chipTemperature) || metrics.contains(.fanSpeed)
+        return "Battery and power read every 1 s"
+            + (thermal ? ", chip temperature and fans every 1–5 s" : "")
+            + " · stored per 5 s (avg, min, max) · kept 7 days · \(monitor.history.count) windows"
     }
 
     private func symbol(_ m: HistoryMetric) -> String {
