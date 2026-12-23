@@ -402,6 +402,70 @@ struct FanControllerTests {
         #expect(FanController.countdown(0) == "0:00")
     }
 
+    // MARK: Display fixes after the hardware checks
+
+    @Test func selfTestIsNotBlamedOnAnotherAppOrShownAsNeedingAnUpdate() async throws {
+        let helper = FakeHelper()
+        helper.helperStatus.writeMethod = nil
+        let clock = Clock(t0)
+        let runner = FakeRunner(installed: false)
+        let (c, _) = await make(helper, installed: false, clock: clock, runner: runner)
+        var blamedAnotherApp: Bool?
+        var availabilityDuringTest: FanController.Availability?
+        helper.duringSelfTest = { [self] in
+            // The self-test holds fan 0 in manual for about half a minute.
+            clock.now = t0.addingTimeInterval(20)
+            blamedAnotherApp = c.anotherAppIsControlling(manualFans(), now: clock.now)
+            availabilityDuringTest = c.availability
+        }
+        try await c.install()
+        #expect(blamedAnotherApp == false)
+        #expect(availabilityDuringTest == .notInstalled)
+        #expect(c.availability == .installed)
+        // The fan readings lag the end of the test by a moment.
+        #expect(!c.anotherAppIsControlling(manualFans(), now: clock.now.addingTimeInterval(2)))
+        #expect(c.anotherAppIsControlling(manualFans(), now: clock.now.addingTimeInterval(10)))
+    }
+
+    @Test func helperThatDoesNotStartAfterInstallNeedsUpdate() async {
+        let helper = FakeHelper()
+        helper.unreachable = true
+        let runner = FakeRunner(installed: false)
+        let (c, _) = await make(helper, installed: false, runner: runner)
+        await #expect(throws: FanControlError.self) { try await c.install() }
+        #expect(c.availability == .needsUpdate)
+        #expect(c.message == "The fan helper did not start.")
+    }
+
+    @Test func relaunchShowsWhyTheHelperTookTheFansBack() async {
+        // PowerScope was killed during a mode; the helper reverted after 10 s without heartbeats.
+        let helper = FakeHelper()
+        helper.helperStatus.lastRevert = RevertReason.noHeartbeat.rawValue
+        let (c, _) = await make(helper)
+        #expect(c.mode == .automatic)
+        #expect(c.lastRevertReason == .noHeartbeat)
+        c.boost(minutes: 10)
+        #expect(c.lastRevertReason == nil)
+    }
+
+    @Test func relaunchThatCancelsALeftoverModeShowsNoReason() async {
+        let helper = FakeHelper()
+        helper.helperStatus.mode = "manual"
+        helper.helperStatus.lastRevert = RevertReason.expired.rawValue   // from an older mode
+        let (c, _) = await make(helper)
+        #expect(helper.calls.contains(.setAutomatic))
+        #expect(c.lastRevertReason == nil)
+    }
+
+    @Test func unreachableHelperThrowsInsteadOfCrashing() async {
+        // XPC reports a missing or refusing helper on its own queue, not the main actor.
+        let client = XPCFanHelperClient(machServiceName: "local.powerscope.fanhelper.missing-in-tests")
+        await #expect(throws: (any Error).self) { _ = try await client.status() }
+        client.heartbeat()
+        try? await Task.sleep(for: .milliseconds(300))
+        client.reset()
+    }
+
     // MARK: Fix round 1
 
     private func manualFans() -> [FanReading] {

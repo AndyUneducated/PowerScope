@@ -147,7 +147,8 @@ final class FanController {
     // MARK: Start
 
     /// Finds out whether the helper is installed and current. A relaunched app always starts in
-    /// Automatic: a request a previous run left behind is cancelled.
+    /// Automatic: a request a previous run left behind is cancelled. If the helper took the fans
+    /// back while PowerScope was not running (it was killed mid-mode), its reason is shown.
     func start() async {
         enqueue { [self] in await connect() }
         await settle()
@@ -161,7 +162,11 @@ final class FanController {
         do {
             let s = try await client.status()
             state = s.needsUpdate || s.writeMethod == nil ? .needsUpdate : .installed
-            if s.mode != "automatic" { _ = try? await client.setAutomatic() }
+            if s.mode != "automatic" {
+                _ = try? await client.setAutomatic()
+            } else if mode == .automatic {
+                lastRevertReason = s.lastRevert.flatMap(RevertReason.init(rawValue:))
+            }
         } catch {
             // Installed but not answering (an older helper, or the app moved): reinstall.
             state = .needsUpdate
@@ -227,9 +232,10 @@ final class FanController {
     }
 
     /// Fans in manual that PowerScope did not put there. The readings lag a change by up to a
-    /// second, so a change of PowerScope's own is given a few seconds to show.
+    /// second, so a change of PowerScope's own is given a few seconds to show. The helper's
+    /// self-test (which holds fan 0 in manual) is PowerScope's own too.
     func anotherAppIsControlling(_ fans: [FanReading], now: Date) -> Bool {
-        guard mode == .automatic, fans.contains(where: \.isManual) else { return false }
+        guard mode == .automatic, !selfTestRunning, fans.contains(where: \.isManual) else { return false }
         return lastChange.map { now.timeIntervalSince($0) > 3 } ?? true
     }
 
@@ -425,7 +431,11 @@ final class FanController {
         }
         client.reset()
         defaults.removeObject(forKey: Self.unsupportedKey)
-        state = .needsUpdate   // installed, not verified yet
+        // The helper is on disk but not verified. While it is checked the UI keeps saying what it
+        // said before (with the "setting up" line); "needs update" is only for a check that fails.
+        if state == .unsupported { state = .notInstalled }
+        var outcome = Availability.needsUpdate
+        defer { state = outcome }
 
         var first: FanHelperStatus?
         for _ in 0..<10 {
@@ -437,29 +447,30 @@ final class FanController {
 
         selfTestRunning = true
         sleptDuringSelfTest = false
+        // The fan readings lag the end of the test by a moment, like any change of our own.
+        defer { selfTestRunning = false; lastChange = now() }
         let method: String?
         do {
             method = try await client.selfTest()
         } catch {
-            selfTestRunning = false
             throw fail(Self.interruptedMessage)
         }
-        selfTestRunning = false
         if method != nil {
-            state = .installed
+            outcome = .installed
             return
         }
         // Nil also means "cancelled" (sleep, wake or SIGTERM during the run). Only call it
         // unsupported when no method is stored and nothing reverted or slept meanwhile.
         let after = try? await client.status()
         if let after, after.writeMethod != nil {
-            state = .installed
+            outcome = .installed
             return
         }
         guard let after, !after.needsUpdate, !sleptDuringSelfTest, after.lastRevert == before.lastRevert else {
             throw fail(Self.interruptedMessage)
         }
         defaults.set(true, forKey: Self.unsupportedKey)
+        outcome = .unsupported
         state = .unsupported
         do {
             try await runner.run(shellScript: HelperInstaller.uninstallScript())

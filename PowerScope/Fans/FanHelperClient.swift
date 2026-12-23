@@ -48,6 +48,11 @@ nonisolated private final class ResumeOnce<T: Sendable>: @unchecked Sendable {
 final class XPCFanHelperClient: FanHelperClient {
     var onDisconnect: (() -> Void)?
     private var connection: NSXPCConnection?
+    private let machServiceName: String
+
+    init(machServiceName: String = FanHelperProtocol.machServiceName) {
+        self.machServiceName = machServiceName
+    }
 
     static let requestTimeout: TimeInterval = 5
     /// The self-test can take ~30 s (two methods × 12 s, plus settling).
@@ -55,7 +60,7 @@ final class XPCFanHelperClient: FanHelperClient {
 
     private func current() -> NSXPCConnection {
         if let connection { return connection }
-        let c = NSXPCConnection(machServiceName: FanHelperProtocol.machServiceName, options: .privileged)
+        let c = NSXPCConnection(machServiceName: machServiceName, options: .privileged)
         c.remoteObjectInterface = NSXPCInterface(with: FanHelperXPC.self)
         let id = ObjectIdentifier(c)
         let dropped: @Sendable () -> Void = { [weak self] in
@@ -87,7 +92,9 @@ final class XPCFanHelperClient: FanHelperClient {
         let c = current()
         return try await withCheckedThrowingContinuation { continuation in
             let once = ResumeOnce(continuation)
-            let proxy = c.remoteObjectProxyWithErrorHandler { error in once.resume(.failure(error)) }
+            // XPC calls the error handler on its own queue. Without `@Sendable` the closure is
+            // taken as main-actor code and the app traps when the helper refuses or is missing.
+            let proxy = c.remoteObjectProxyWithErrorHandler { @Sendable error in once.resume(.failure(error)) }
             guard let helper = proxy as? FanHelperXPC else {
                 once.resume(.failure(FanHelperClientError.unavailable))
                 return
@@ -118,7 +125,7 @@ final class XPCFanHelperClient: FanHelperClient {
     }
 
     func heartbeat() {
-        (current().remoteObjectProxyWithErrorHandler { _ in } as? FanHelperXPC)?.heartbeat()
+        (current().remoteObjectProxyWithErrorHandler { @Sendable _ in } as? FanHelperXPC)?.heartbeat()
     }
 
     func selfTest() async throws -> String? {
